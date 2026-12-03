@@ -1,0 +1,28 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Media Player Cloud",
+        "description": "Chọn loa phát nhạc. Sau khi cài, thêm nguồn Google Drive/OneDrive trong thẻ AURA.",
+        "data": {
+          "name": "Tên",
+          "speakers": "Loa đầu ra",
+          "base_url": "URL Home Assistant mà loa truy cập được (không bắt buộc)",
+          "scan_minutes": "Chu kỳ quét mặc định (phút)"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cấu hình Media Player Cloud",
+        "data": {
+          "speakers": "Loa đầu ra",
+          "base_url": "URL Home Assistant loa có thể truy cập",
+          "scan_minutes": "Chu kỳ quét mặc định (phút)"
+        }
+      }
+    }
+  }
+}

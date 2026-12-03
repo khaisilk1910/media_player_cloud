@@ -1,0 +1,64 @@
+<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AURA Player — Giao diện mẫu Lovelace</title><style>body{margin:0;background:#17171e;color:white;padding:28px;font-family:Arial,sans-serif}main{max-width:1200px;margin:0 auto}h2{font-weight:400;font-size:13px;color:#ababba;margin-bottom:15px}</style></head>
+<body><main><h2>XEM TRƯỚC GIAO DIỆN · Dữ liệu minh họa, không kết nối cloud/NAS thật</h2><aura-player-card id="player"></aura-player-card></main>
+<script src="./custom_components/media_player_cloud/frontend/aura-player-card.js"></script>
+<script>
+const sid1="google_demo",sid2="onedrive_demo",sid3="local_demo",sid4="nas_demo";
+const raw=[
+  ["Dưới ánh đèn Hà Nội","Lofi Studio","Chill / Lo-fi",sid1],["Khúc mưa piano","Nguyễn Minh","Piano",sid1],
+  ["Ngày không vội","Acoustic Garden","Acoustic",sid1],["Midnight in Tokyo","Deep City","Chill / Lo-fi",sid1],
+  ["Golden Afternoon","AURA Session","Jazz",sid1],["Trôi giữa ngân hà","Cosmos & Sound","Ambient",sid1],
+  ["Mộng bình yên","An Nhiên","Piano",sid2],["Từng giọt nắng","Sunset Band","Pop Ballad",sid2],
+  ["Bước chân mùa thu","Nắng Thu","Acoustic",sid2],["Vệt nắng cuối cùng","AURA Lounge","Jazz",sid2],
+  ["Moonlit Ocean","Oceanic Soul","Ambient",sid2],["Sóng lụa","New Wave","Electronic",sid2],
+  ["Nhạc đêm","Tác giả A","Nhạc offline",sid3],["Cafe sáng","AURA","Acoustic",sid3],
+  ["Nhạc Jazz lossless","Nghệ sĩ NAS","Lossless / Jazz",sid4],["Bản hòa tấu","Nghệ sĩ NAS","Lossless / Classical",sid4]
+];
+const tracks=raw.map((v,i)=>({id:`${v[3]}:file-${i}`,title:v[0],artist:v[1],folder:v[2],source_id:v[3],favorite:[0,3,6].includes(i),mime:"audio/mpeg",name:v[0]+".mp3"}));
+const sources=[{id:sid1,name:"Google Drive · Thư viện Hi-Fi",kind:"google_drive",status:"ok",last_scan:Date.now()/1000,changes:4,track_count:6,scan_minutes:30},{id:sid2,name:"OneDrive · Nhạc yêu thích",kind:"onedrive",status:"ok",last_scan:Date.now()/1000-800,changes:0,track_count:6,scan_minutes:60},{id:sid3,name:"Home Assistant · Nhạc offline",kind:"local",url:"/media/music",status:"ok",last_scan:Date.now()/1000,changes:2,track_count:2,scan_minutes:30},{id:sid4,name:"Synology NAS · Lossless",kind:"nas",url:"/media/NAS_Music",status:"ok",last_scan:Date.now()/1000,changes:1,track_count:2,scan_minutes:30}];
+const folders=[...new Set(tracks.map(t=>`${t.source_id}|${t.folder}`))].map(key=>{const [source_id,path]=key.split("|");return {source_id,path,name:path};});
+let current=null,playing=false,revision=1,selected_outputs=[],grouped=false,shuffle=false,repeat="off",position=0,position_updated_at=Date.now()/1000,browser_volume=.85,browser_muted=false;
+const listeners=new Set();
+const mockStatus=()=>({sources,folders,media_roots:[{label:"My Media",path:"/media"},{label:"Nhạc nội bộ",path:"/media/music"},{label:"NAS Synology",path:"/media/NAS_Music"}],outputs:[{entity_id:"media_player.living_room",name:"Loa phòng khách",state:playing&&selected_outputs.includes("media_player.living_room")?"playing":"idle"},{entity_id:"media_player.lg_tv",name:"LG Smart TV",state:playing&&selected_outputs.includes("media_player.lg_tv")?"playing":"idle"}],total_tracks:tracks.length,current_track:current,playing,revision,catalog_revision:1,selected_outputs,selected_output:selected_outputs[0]||"",playback_mode:selected_outputs.length?"speakers":"browser",grouped,shuffle,repeat,browser_volume,browser_muted,position,position_updated_at});
+const broadcast=()=>{revision++;position_updated_at=Date.now()/1000;queueMicrotask(()=>listeners.forEach(fn=>fn(mockStatus())));};
+const mockHass={states:{
+  "media_player.living_room":{state:"playing",attributes:{media_duration:180,media_position:18,volume_level:.85,is_volume_muted:false}},
+  "media_player.lg_tv":{state:"playing",attributes:{media_duration:180,media_position:18,volume_level:.85,is_volume_muted:false}}
+},connection:{subscribeMessage:async(fn)=>{listeners.add(fn);queueMicrotask(()=>fn(mockStatus()));return ()=>listeners.delete(fn);}},callWS:async(msg)=>{
+  if(msg.type.endsWith("/status"))return mockStatus();
+  if(msg.type.endsWith("/library")){const q=String(msg.q||"").toLowerCase();const found=tracks.filter(t=>(!msg.source_id||t.source_id===msg.source_id)&&(!msg.folder||t.folder===msg.folder)&&(!msg.favorites||t.favorite)&&(!q||`${t.title} ${t.artist}`.toLowerCase().includes(q)));return {items:found.slice(msg.offset,msg.offset+msg.limit),total:found.length};}
+  if(msg.type.endsWith("/command")){
+    const d=msg.data;
+    if(msg.action==="play"){
+      current=tracks.find(t=>t.id===d.track_id);
+      selected_outputs=d.outputs||[];grouped=!!d.grouped;playing=true;position=0;broadcast();
+      return {outputs:selected_outputs,failures:[],grouped};
+    }
+    if(msg.action==="control"){
+      if(d.control==="resume")playing=true;
+      if(["pause","stop"].includes(d.control))playing=false;
+      if(d.control==="stop")position=0;
+      if(d.control==="seek")position=Number(d.value)||0;
+      if(d.control==="shuffle")shuffle=!!d.value;
+      if(d.control==="repeat")repeat=d.value;
+      if(d.control==="volume"){
+        if(d.outputs?.length)for(const id of d.outputs){if(mockHass.states[id])mockHass.states[id].attributes.volume_level=d.value;}
+        else browser_volume=d.value;
+      }
+      if(d.control==="mute"){
+        if(d.outputs?.length)for(const id of d.outputs){if(mockHass.states[id])mockHass.states[id].attributes.is_volume_muted=d.value;}
+        else browser_muted=d.value;
+      }
+      if(["next","previous"].includes(d.control)&&current){const index=tracks.findIndex(t=>t.id===current.id);current=tracks[(index+(d.control==="next"?1:-1)+tracks.length)%tracks.length];}
+      if(d.control==="ended"&&current?.id===d.expected_track_id){const index=tracks.findIndex(t=>t.id===current.id);current=tracks[(index+1)%tracks.length];}
+      broadcast();return {ok:true};
+    }
+    if(msg.action==="favorite"){
+      const x=tracks.find(t=>t.id===d.track_id);x.favorite=d.favorite;broadcast();return {ok:true};
+    }
+    if(msg.action==="track_url")throw new Error("Đây chỉ là giao diện demo; phát trực tiếp cần Home Assistant và cloud thực.");
+    return {ok:true};
+  }
+  return {};
+}};
+const player=document.getElementById("player");player.setConfig({type:"custom:aura-player-card",show_visualizer:true});player.hass=mockHass;
+</script></body></html>

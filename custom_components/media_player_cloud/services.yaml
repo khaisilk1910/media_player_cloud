@@ -1,0 +1,2 @@
+# This preview exposes playback through the standard media_player services.
+# Source management uses authenticated WebSocket commands in the AURA card.

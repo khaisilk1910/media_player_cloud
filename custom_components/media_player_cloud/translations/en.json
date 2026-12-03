@@ -1,0 +1,4 @@
+{
+  "config": {"step": {"user": {"title": "Media Player Cloud", "description": "Select speakers. You can add Google Drive and OneDrive sources from the AURA card after setup.", "data": {"name": "Name", "speakers": "Output speakers", "base_url": "Home Assistant URL accessible by speakers (optional)", "scan_minutes": "Default rescan interval (minutes)"}}}},
+  "options": {"step": {"init": {"title": "Media Player Cloud settings", "data": {"speakers": "Output speakers", "base_url": "Home Assistant URL accessible by speakers (optional)", "scan_minutes": "Default rescan interval (minutes)"}}}}
+}

@@ -1,0 +1,2201 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA Player — Trình Phát Media Sang Trọng</title>
+
+  <!-- Google Fonts: Be Vietnam Pro & Playfair Display -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet">
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Be Vietnam Pro"', 'sans-serif'],
+            serif: ['"Playfair Display"', 'serif'],
+          },
+          colors: {
+            obsidian: '#09090c',
+            charcoal: '#121218',
+            champagne: '#d4af37',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    :root {
+      --accent: #d4af37;
+      --accent-rgb: 212, 175, 55;
+      --accent-secondary: #f59e0b;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background-color: #08080b;
+      color: #f4f4f6;
+      font-family: 'Be Vietnam Pro', sans-serif;
+      overflow-x: hidden;
+      min-height: 100vh;
+    }
+
+    /* Glassmorphism Panel */
+    .glass-panel {
+      background: linear-gradient(145deg, rgba(24, 24, 32, 0.72), rgba(14, 14, 20, 0.82));
+      backdrop-filter: blur(26px);
+      -webkit-backdrop-filter: blur(26px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .glass-subtle {
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+
+    /* Dynamic Ambient Glow Orbs */
+    .ambient-orb {
+      position: fixed;
+      border-radius: 50%;
+      filter: blur(110px);
+      opacity: 0.24;
+      pointer-events: none;
+      transition: background 1.2s ease, transform 1.2s ease;
+      z-index: 0;
+    }
+
+    /* Vinyl Disc Rotation */
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .disc-spin {
+      animation: spinSlow 22s linear infinite;
+      animation-play-state: paused;
+    }
+    .disc-spin.playing {
+      animation-play-state: running;
+    }
+
+    /* Playing Mini Bars Animation */
+    @keyframes eqBar {
+      0%, 100% { height: 25%; }
+      50% { height: 100%; }
+    }
+    .mini-bar {
+      width: 3px;
+      background-color: var(--accent);
+      border-radius: 999px;
+      animation: eqBar 0.9s ease-in-out infinite;
+    }
+    .mini-bar:nth-child(2) { animation-delay: 0.2s; }
+    .mini-bar:nth-child(3) { animation-delay: 0.4s; }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.28);
+    }
+
+    /* Custom Horizontal Range Slider */
+    input[type="range"].aura-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"].aura-slider::-webkit-slider-runnable-track {
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+    }
+    input[type="range"].aura-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid var(--accent);
+      margin-top: -4.5px;
+      box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.7);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"].aura-slider:hover::-webkit-slider-thumb {
+      transform: scale(1.2);
+    }
+
+    /* Vertical EQ Slider */
+    .eq-slider-wrap {
+      position: relative;
+      height: 150px;
+      width: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    input[type="range"].eq-vertical {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 140px;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+      transform: rotate(-90deg);
+      cursor: pointer;
+      outline: none;
+    }
+    input[type="range"].eq-vertical::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2.5px solid var(--accent);
+      box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.65);
+      transition: transform 0.15s ease;
+    }
+    input[type="range"].eq-vertical:hover::-webkit-slider-thumb {
+      transform: scale(1.18);
+    }
+
+    /* Accent Helpers */
+    .accent-text { color: var(--accent); }
+    .accent-bg { background-color: var(--accent); }
+    .accent-border { border-color: rgba(var(--accent-rgb), 0.45); }
+    .accent-glow { box-shadow: 0 0 28px rgba(var(--accent-rgb), 0.35); }
+
+    /* Zen Mode Layout */
+    body.zen-mode #sidebarPanel {
+      display: none !important;
+    }
+    body.zen-mode #mainGrid {
+      grid-template-columns: 1fr !important;
+      max-width: 920px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    /* Drag & Drop Overlay */
+    #dropOverlay {
+      transition: opacity 0.25s ease;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-amber-500/30 selection:text-amber-200">
+
+  <!-- Ambient Background Glow Orbs -->
+  <div id="orb1" class="ambient-orb w-[520px] h-[520px] -top-32 -left-32" style="background: radial-gradient(circle, #d4af37, transparent 70%);"></div>
+  <div id="orb2" class="ambient-orb w-[460px] h-[460px] bottom-[-120px] right-[-100px]" style="background: radial-gradient(circle, #f59e0b, transparent 70%);"></div>
+
+  <!-- Global Drag & Drop Overlay -->
+  <div id="dropOverlay" class="fixed inset-0 z-50 pointer-events-none opacity-0 flex items-center justify-center bg-black/80 backdrop-blur-md">
+    <div class="glass-panel rounded-3xl p-10 text-center border-2 border-dashed accent-border max-w-md mx-4">
+      <div class="w-16 h-16 mx-auto mb-4 rounded-2xl bg-white/5 flex items-center justify-center accent-text">
+        <svg class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/>
+        </svg>
+      </div>
+      <h3 class="text-xl font-semibold text-white mb-2">Thả tệp âm thanh hoặc video vào đây</h3>
+      <p class="text-sm text-zinc-400">Hỗ trợ MP3, WAV, OGG, FLAC, MP4, WebM</p>
+    </div>
+  </div>
+
+  <!-- Hidden File Input -->
+  <input id="fileInput" type="file" multiple accept="audio/*,video/*,.mp3,.wav,.ogg,.flac,.mp4,.webm" class="hidden" />
+
+  <!-- Main App Container -->
+  <div class="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6 min-h-screen flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="flex items-center justify-between gap-3 mb-5 px-1">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-2xl glass-panel flex items-center justify-center accent-text accent-glow">
+          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-wide flex items-center gap-2">
+            <span class="font-serif tracking-wider text-white">AURA</span>
+            <span class="text-xs font-medium uppercase tracking-[0.22em] accent-text opacity-90">Player</span>
+          </h1>
+          <p class="text-[11px] text-zinc-400 hidden sm:block">Âm thanh Hi-Fi & Trải nghiệm Đa phương tiện Cao cấp</p>
+        </div>
+      </div>
+
+      <!-- Top Utility Controls -->
+      <div class="flex items-center gap-1.5 sm:gap-2">
+        <!-- Sleep Timer Button -->
+        <button id="sleepTimerBtn" title="Hẹn giờ tắt nhạc" class="glass-subtle hover:bg-white/10 text-zinc-300 hover:text-white px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/>
+          </svg>
+          <span id="sleepTimerLabel" class="hidden sm:inline">Hẹn giờ</span>
+        </button>
+
+        <!-- Shortcuts Button -->
+        <button id="shortcutsBtn" title="Phím tắt" class="glass-subtle hover:bg-white/10 text-zinc-300 hover:text-white p-2 sm:px-3 sm:py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25H12"/>
+          </svg>
+          <span class="hidden md:inline">Phím tắt</span>
+        </button>
+
+        <!-- Zen Mode Button -->
+        <button id="zenModeBtn" title="Chế độ Tập trung (Zen Mode)" class="glass-subtle hover:bg-white/10 text-zinc-300 hover:text-white p-2 sm:px-3 sm:py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z"/>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+          </svg>
+          <span class="hidden md:inline">Tập trung</span>
+        </button>
+
+        <!-- Fullscreen Button -->
+        <button id="fullscreenBtn" title="Toàn màn hình (F)" class="glass-subtle hover:bg-white/10 text-zinc-300 hover:text-white p-2 rounded-xl transition">
+          <svg id="fsIcon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Grid -->
+    <main id="mainGrid" class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+
+      <!-- LEFT COLUMN: Main Player Stage -->
+      <section class="lg:col-span-7 xl:col-span-8 glass-panel rounded-3xl p-5 sm:p-7 flex flex-col justify-between relative overflow-hidden">
+
+        <!-- Media Stage (Vinyl Cover OR Video Player) -->
+        <div class="flex flex-col items-center justify-center my-auto py-2">
+
+          <!-- Audio Disc View -->
+          <div id="audioStage" class="relative flex flex-col items-center w-full">
+            <div class="relative w-52 h-52 sm:w-64 sm:h-64 mb-5 flex items-center justify-center">
+              <!-- Outer Ambient Ring -->
+              <div id="discGlow" class="absolute inset-0 rounded-full blur-2xl opacity-45 transition-all duration-700" style="background: var(--accent);"></div>
+
+              <!-- Vinyl Record Frame -->
+              <div id="vinylDisc" class="disc-spin relative w-full h-full rounded-full p-2 bg-gradient-to-br from-zinc-800 via-zinc-950 to-black border border-white/15 shadow-2xl flex items-center justify-center">
+                <!-- Vinyl Grooves -->
+                <div class="absolute inset-2 rounded-full border border-white/5 pointer-events-none"></div>
+                <div class="absolute inset-5 rounded-full border border-white/5 pointer-events-none"></div>
+                <!-- Artwork Container -->
+                <div id="coverArt" class="w-full h-full rounded-full overflow-hidden shadow-inner flex items-center justify-center bg-zinc-900"></div>
+                <!-- Center Spindle Hole -->
+                <div class="absolute w-7 h-7 rounded-full bg-obsidian border-2 border-white/20 shadow-inner z-10"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Video Player View (Hidden for Audio, Shown for MP4/WebM) -->
+          <div id="videoStage" class="hidden w-full max-w-2xl mb-5 rounded-2xl overflow-hidden bg-black border border-white/10 shadow-2xl relative aspect-video">
+            <video id="mediaElement" playsinline crossorigin="anonymous" class="w-full h-full object-contain bg-black"></video>
+          </div>
+
+          <!-- Track Info & Favorite -->
+          <div class="w-full flex items-center justify-between gap-4 mb-4 px-1">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 mb-1">
+                <span id="trackBadge" class="text-[10px] uppercase tracking-widest px-2.5 py-0.5 rounded-full glass-subtle accent-text font-semibold">HI-FI DEMO</span>
+                <span id="synthStatus" class="hidden text-[11px] text-zinc-400 animate-pulse">Đang tổng hợp âm thanh...</span>
+              </div>
+              <h2 id="trackTitle" class="text-xl sm:text-2xl font-bold text-white truncate">Lofi Đêm Hà Nội</h2>
+              <p id="trackArtist" class="text-sm text-zinc-400 truncate">AURA Studio • Chillhop & Rhodes</p>
+            </div>
+
+            <button id="favCurrentBtn" title="Yêu thích" class="p-3 rounded-2xl glass-subtle hover:bg-white/10 text-zinc-400 hover:text-rose-400 transition shrink-0">
+              <svg id="favCurrentIcon" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"/>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Audio Visualizer Canvas + Mode Switcher -->
+          <div class="w-full glass-subtle rounded-2xl p-3 mb-5 relative">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2 px-1">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full accent-bg animate-pulse"></span>
+                <span class="text-[11px] uppercase tracking-wider text-zinc-400 font-medium">Sóng âm thời gian thực</span>
+              </div>
+              <!-- Visualizer 10-Mode Selector with Prev/Next Fast Switch -->
+              <div class="flex items-center gap-1 bg-black/40 p-1 rounded-xl border border-white/10 backdrop-blur-md shadow-inner">
+                <button id="vizPrevBtn" title="Mẫu sóng trước ([)" class="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/15 active:scale-95 transition">
+                  <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+                </button>
+                <div class="relative">
+                  <select id="vizSelect" aria-label="Chọn mẫu sóng âm" class="appearance-none bg-transparent hover:bg-white/5 text-white text-[11px] font-medium pl-2.5 pr-6 py-1 rounded-lg outline-none cursor-pointer transition max-w-[205px] sm:max-w-[240px] truncate">
+                    <option value="0" class="bg-zinc-900 text-white">01. Dải Tần Gương Đối Xứng</option>
+                    <option value="1" class="bg-zinc-900 text-white">02. Sóng Lụa Đa Tầng</option>
+                    <option value="2" class="bg-zinc-900 text-white">03. Vòng Xoáy Năng Lượng</option>
+                    <option value="3" class="bg-zinc-900 text-white">04. Ma Trận LED Hổ Phách</option>
+                    <option value="4" class="bg-zinc-900 text-white">05. Dao Động Kế Laser</option>
+                    <option value="5" class="bg-zinc-900 text-white">06. Tinh Vân Hạt Vũ Trụ</option>
+                    <option value="6" class="bg-zinc-900 text-white">07. Đỉnh Núi Synthwave 3D</option>
+                    <option value="7" class="bg-zinc-900 text-white">08. Nhịp Đập Lỏng Plasma</option>
+                    <option value="8" class="bg-zinc-900 text-white">09. Cánh Hoa Sóng Âm</option>
+                    <option value="9" class="bg-zinc-900 text-white">10. Thanh Phổ Tối Giản</option>
+                  </select>
+                  <svg class="w-3 h-3 text-zinc-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                </div>
+                <button id="vizNextBtn" title="Mẫu sóng tiếp theo (])" class="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/15 active:scale-95 transition">
+                  <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="w-full h-28 sm:h-32 relative rounded-xl overflow-hidden bg-black/25 border border-white/5">
+              <canvas id="visualizerCanvas" class="w-full h-full block"></canvas>
+              <!-- HUD Badge hiển thị tên mẫu sóng khi chuyển -->
+              <div id="vizHudBadge" class="pointer-events-none absolute top-2 left-2.5 px-2.5 py-0.5 rounded-md bg-black/60 backdrop-blur-md border border-white/10 text-[10px] font-medium accent-text opacity-0 transition-opacity duration-300">
+                01. Dải Tần Gương Đối Xứng
+              </div>
+            </div>
+          </div>
+
+          <!-- Progress / Seek Bar -->
+          <div class="w-full mb-5 px-1">
+            <div id="seekBarContainer" class="group relative w-full h-2 rounded-full bg-white/10 cursor-pointer flex items-center">
+              <div id="seekFill" class="h-full rounded-full accent-bg transition-[width] duration-75" style="width: 0%;"></div>
+              <div id="seekThumb" class="w-3.5 h-3.5 rounded-full bg-white border-2 accent-border shadow-lg absolute -translate-x-1/2 scale-90 group-hover:scale-125 transition-transform" style="left: 0%;"></div>
+              <div id="seekTooltip" class="hidden absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-md bg-zinc-900/95 border border-white/15 text-[10px] font-mono text-white pointer-events-none shadow-lg">0:00</div>
+            </div>
+            <div class="flex justify-between text-[11px] font-mono text-zinc-400 mt-2">
+              <span id="currentTime">0:00</span>
+              <span id="duration">0:32</span>
+            </div>
+          </div>
+
+          <!-- Primary Transport Controls -->
+          <div class="w-full flex items-center justify-center gap-2 sm:gap-4 mb-5">
+            <button id="shuffleBtn" title="Trộn bài" class="p-2.5 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition">
+              <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>
+              </svg>
+            </button>
+
+            <button id="rewindBtn" title="Tua lùi 10 giây" class="p-2.5 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4zM4.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0011 16V8a1 1 0 00-1.6-.8l-5.334 4z"/>
+              </svg>
+            </button>
+
+            <button id="prevBtn" title="Bài trước" class="p-3 rounded-2xl glass-subtle text-white hover:bg-white/15 active:scale-95 transition">
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>
+              </svg>
+            </button>
+
+            <button id="playPauseBtn" title="Phát / Tạm dừng (Space)" class="w-14 h-14 sm:w-16 sm:h-16 rounded-full accent-bg text-zinc-950 flex items-center justify-center shadow-2xl accent-glow hover:scale-105 active:scale-95 transition">
+              <svg id="playIcon" class="w-7 h-7 ml-0.5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z"/>
+              </svg>
+              <svg id="pauseIcon" class="w-7 h-7 hidden" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+              </svg>
+            </button>
+
+            <button id="nextBtn" title="Bài tiếp theo" class="p-3 rounded-2xl glass-subtle text-white hover:bg-white/15 active:scale-95 transition">
+              <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+              </svg>
+            </button>
+
+            <button id="forwardBtn" title="Tua tới 10 giây" class="p-2.5 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 transition">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M11.933 12.8a1 1 0 000-1.6L6.6 7.2A1 1 0 005 8v8a1 1 0 001.6.8l5.333-4zM19.933 12.8a1 1 0 000-1.6l-5.333-4A1 1 0 0013 8v8a1 1 0 001.6.8l5.333-4z"/>
+              </svg>
+            </button>
+
+            <button id="repeatBtn" title="Lặp lại: Tắt" class="relative p-2.5 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition">
+              <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3"/>
+              </svg>
+              <span id="repeatOneBadge" class="hidden absolute top-1 right-1 w-3.5 h-3.5 rounded-full accent-bg text-zinc-950 text-[9px] font-bold flex items-center justify-center">1</span>
+            </button>
+          </div>
+
+          <!-- Volume & Playback Speed Bar -->
+          <div class="w-full flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10 px-1">
+            <div class="flex items-center gap-2.5 flex-1 min-w-[160px] max-w-xs">
+              <button id="muteBtn" title="Tắt / Bật tiếng (M)" class="p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-white/10 transition">
+                <svg id="volHighIcon" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z"/>
+                </svg>
+                <svg id="volMuteIcon" class="w-5 h-5 hidden text-rose-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M17.25 9.75L19.5 12m0 0l2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z"/>
+                </svg>
+              </button>
+              <input id="volumeSlider" type="range" min="0" max="1" step="0.01" value="0.85" class="aura-slider flex-1" />
+              <span id="volumePercent" class="text-xs font-mono text-zinc-400 w-9 text-right">85%</span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-zinc-400">Tốc độ:</span>
+              <select id="speedSelect" class="glass-subtle rounded-xl px-2.5 py-1.5 text-xs font-medium text-white outline-none cursor-pointer">
+                <option value="0.5" class="bg-zinc-900">0.5x</option>
+                <option value="0.75" class="bg-zinc-900">0.75x</option>
+                <option value="1" selected class="bg-zinc-900">1.0x</option>
+                <option value="1.25" class="bg-zinc-900">1.25x</option>
+                <option value="1.5" class="bg-zinc-900">1.5x</option>
+                <option value="2" class="bg-zinc-900">2.0x</option>
+              </select>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: Playlist, Lyrics & Equalizer Sidebar -->
+      <aside id="sidebarPanel" class="lg:col-span-5 xl:col-span-4 glass-panel rounded-3xl p-5 sm:p-6 flex flex-col justify-between">
+        <!-- Tab Navigation -->
+        <div class="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-black/35 border border-white/5 mb-4">
+          <button data-tab="playlist" class="tab-btn py-2 rounded-xl text-xs font-semibold bg-white/12 text-white shadow transition">Danh sách</button>
+          <button data-tab="lyrics" class="tab-btn py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white transition">Lời bài hát</button>
+          <button data-tab="eq" class="tab-btn py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white transition">Equalizer</button>
+        </div>
+
+        <!-- TAB 1: PLAYLIST -->
+        <div id="tab-playlist" class="tab-content flex-1 flex flex-col min-h-[340px]">
+          <div class="flex items-center gap-2 mb-3">
+            <div class="relative flex-1">
+              <input id="searchInput" type="text" placeholder="Tìm bài hát, nghệ sĩ..." class="w-full glass-subtle rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-white/25" />
+              <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
+              </svg>
+            </div>
+            <button id="uploadBtn" title="Thêm tệp nhạc / video từ máy" class="px-3 py-2 rounded-xl accent-bg text-zinc-950 font-semibold text-xs flex items-center gap-1.5 hover:opacity-90 transition shrink-0">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>
+              </svg>
+              <span>Tải tệp</span>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2 mb-3">
+            <button id="filterAllBtn" class="px-3 py-1 rounded-full text-[11px] font-medium bg-white/15 text-white transition">Tất cả</button>
+            <button id="filterFavBtn" class="px-3 py-1 rounded-full text-[11px] font-medium text-zinc-400 hover:text-white bg-white/5 transition">Yêu thích</button>
+          </div>
+
+          <div id="playlistContainer" class="flex-1 overflow-y-auto space-y-2 pr-1 max-h-[380px]"></div>
+        </div>
+
+        <!-- TAB 2: LYRICS -->
+        <div id="tab-lyrics" class="tab-content hidden flex-1 flex flex-col justify-between min-h-[340px]">
+          <div id="lyricsContainer" class="flex-1 overflow-y-auto space-y-3 py-4 px-2 text-center max-h-[410px]"></div>
+          <p class="text-[11px] text-zinc-500 text-center pt-2 border-t border-white/5">Nhấn vào từng câu lời để tua nhanh tới đoạn nhạc đó.</p>
+        </div>
+
+        <!-- TAB 3: EQUALIZER 5-BAND -->
+        <div id="tab-eq" class="tab-content hidden flex-1 flex flex-col justify-between min-h-[340px]">
+          <div>
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-semibold text-zinc-300">Cấu hình âm thanh</span>
+              <button id="resetEqBtn" class="text-[11px] accent-text hover:underline">Đặt lại (0 dB)</button>
+            </div>
+
+            <div class="flex flex-wrap gap-1.5 mb-5">
+              <button data-preset="flat" class="eq-preset-btn px-2.5 py-1 rounded-lg glass-subtle text-[11px] font-medium accent-border text-white transition">Chuẩn</button>
+              <button data-preset="bass" class="eq-preset-btn px-2.5 py-1 rounded-lg glass-subtle text-[11px] font-medium text-zinc-300 hover:text-white transition">Tăng Bass</button>
+              <button data-preset="vocal" class="eq-preset-btn px-2.5 py-1 rounded-lg glass-subtle text-[11px] font-medium text-zinc-300 hover:text-white transition">Giọng Hát</button>
+              <button data-preset="lofi" class="eq-preset-btn px-2.5 py-1 rounded-lg glass-subtle text-[11px] font-medium text-zinc-300 hover:text-white transition">Ấm Áp</button>
+              <button data-preset="cinema" class="eq-preset-btn px-2.5 py-1 rounded-lg glass-subtle text-[11px] font-medium text-zinc-300 hover:text-white transition">Rạp Phim</button>
+            </div>
+
+            <div class="grid grid-cols-5 gap-2 py-3 px-2 rounded-2xl glass-subtle text-center">
+              <div class="flex flex-col items-center">
+                <span id="eqVal0" class="text-[10px] font-mono accent-text mb-1">0 dB</span>
+                <div class="eq-slider-wrap"><input type="range" min="-12" max="12" step="1" value="0" data-band="0" class="eq-vertical" /></div>
+                <span class="text-[10px] text-zinc-400 mt-1">60Hz</span>
+              </div>
+              <div class="flex flex-col items-center">
+                <span id="eqVal1" class="text-[10px] font-mono accent-text mb-1">0 dB</span>
+                <div class="eq-slider-wrap"><input type="range" min="-12" max="12" step="1" value="0" data-band="1" class="eq-vertical" /></div>
+                <span class="text-[10px] text-zinc-400 mt-1">230Hz</span>
+              </div>
+              <div class="flex flex-col items-center">
+                <span id="eqVal2" class="text-[10px] font-mono accent-text mb-1">0 dB</span>
+                <div class="eq-slider-wrap"><input type="range" min="-12" max="12" step="1" value="0" data-band="2" class="eq-vertical" /></div>
+                <span class="text-[10px] text-zinc-400 mt-1">910Hz</span>
+              </div>
+              <div class="flex flex-col items-center">
+                <span id="eqVal3" class="text-[10px] font-mono accent-text mb-1">0 dB</span>
+                <div class="eq-slider-wrap"><input type="range" min="-12" max="12" step="1" value="0" data-band="3" class="eq-vertical" /></div>
+                <span class="text-[10px] text-zinc-400 mt-1">3.6kHz</span>
+              </div>
+              <div class="flex flex-col items-center">
+                <span id="eqVal4" class="text-[10px] font-mono accent-text mb-1">0 dB</span>
+                <div class="eq-slider-wrap"><input type="range" min="-12" max="12" step="1" value="0" data-band="4" class="eq-vertical" /></div>
+                <span class="text-[10px] text-zinc-400 mt-1">14kHz</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="text-[11px] text-zinc-500 text-center mt-4">
+            Bộ lọc Web Audio API 5 băng tần hoạt động theo thời gian thực cho cả nhạc demo và tệp cá nhân.
+          </p>
+        </div>
+
+      </aside>
+    </main>
+  </div>
+
+  <!-- Sleep Timer Modal -->
+  <div id="sleepModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel rounded-3xl p-6 w-full max-w-sm">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-base font-bold text-white">Hẹn giờ tắt nhạc</h3>
+        <button id="closeSleepModal" class="text-zinc-400 hover:text-white p-1">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 mb-4">
+        <button data-min="0" class="sleep-opt py-2.5 rounded-xl glass-subtle hover:bg-white/10 text-xs font-medium text-zinc-200 transition">Tắt hẹn giờ</button>
+        <button data-min="5" class="sleep-opt py-2.5 rounded-xl glass-subtle hover:bg-white/10 text-xs font-medium text-zinc-200 transition">5 phút</button>
+        <button data-min="15" class="sleep-opt py-2.5 rounded-xl glass-subtle hover:bg-white/10 text-xs font-medium text-zinc-200 transition">15 phút</button>
+        <button data-min="30" class="sleep-opt py-2.5 rounded-xl glass-subtle hover:bg-white/10 text-xs font-medium text-zinc-200 transition">30 phút</button>
+        <button data-min="60" class="sleep-opt col-span-2 py-2.5 rounded-xl glass-subtle hover:bg-white/10 text-xs font-medium text-zinc-200 transition">60 phút</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <div id="shortcutsModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel rounded-3xl p-6 w-full max-w-md">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-base font-bold text-white">Phím tắt điều khiển</h3>
+        <button id="closeShortcutsModal" class="text-zinc-400 hover:text-white p-1">✕</button>
+      </div>
+      <div class="space-y-2.5 text-xs">
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Phát / Tạm dừng</span>
+          <kbd class="px-2.5 py-1 rounded-lg bg-white/10 font-mono text-white">Space</kbd>
+        </div>
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Tua lùi / Tua tới 5 giây</span>
+          <div class="flex gap-1"><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">←</kbd><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">→</kbd></div>
+        </div>
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Tăng / Giảm âm lượng</span>
+          <div class="flex gap-1"><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">↑</kbd><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">↓</kbd></div>
+        </div>
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Tắt / Bật tiếng</span>
+          <kbd class="px-2.5 py-1 rounded-lg bg-white/10 font-mono text-white">M</kbd>
+        </div>
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Đổi mẫu sóng âm trước / sau</span>
+          <div class="flex gap-1"><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">[</kbd><kbd class="px-2 py-1 rounded-lg bg-white/10 font-mono text-white">]</kbd></div>
+        </div>
+        <div class="flex justify-between items-center py-1.5 border-b border-white/5">
+          <span class="text-zinc-300">Chế độ Tập trung (Zen Mode)</span>
+          <kbd class="px-2.5 py-1 rounded-lg bg-white/10 font-mono text-white">Z</kbd>
+        </div>
+        <div class="flex justify-between items-center py-1.5">
+          <span class="text-zinc-300">Toàn màn hình</span>
+          <kbd class="px-2.5 py-1 rounded-lg bg-white/10 font-mono text-white">F</kbd>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-all duration-300 translate-y-3">
+    <div class="glass-panel px-4 py-2.5 rounded-2xl text-xs font-medium text-white flex items-center gap-2 shadow-2xl border accent-border">
+      <span class="w-2 h-2 rounded-full accent-bg"></span>
+      <span id="toastMsg">Thông báo</span>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * =========================================================================
+     * AURA PLAYER — CORE APPLICATION LOGIC
+     * =========================================================================
+     * Kiến trúc:
+     * 1. Demo Synth Engine (OfflineAudioContext -> WAV Blob URL) giúp 5 bản nhạc demo
+     *    phát mượt mà qua <video id="mediaElement">, hỗ trợ seek, tốc độ, EQ và Visualizer đồng bộ.
+     * 2. Web Audio API Graph: MediaElementSource -> 5x BiquadFilter (EQ) -> Analyser -> Destination.
+     * 3. HTML5 Canvas Visualizer (3 chế độ: Cột phổ, Sóng mượt, Vòng tròn).
+     */
+
+    // =========================================================================
+    // 1. ARTISTIC SVG COVERS FOR DEMO TRACKS
+    // =========================================================================
+    function createCoverSVG(c1, c2, c3, motif) {
+      const motifs = {
+        lofi: `<circle cx="100" cy="78" r="32" fill="${c2}" opacity="0.85"/><path d="M20 140 Q60 115 100 135 T180 130 L180 200 L20 200 Z" fill="#09090c" opacity="0.85"/><rect x="42" y="96" width="16" height="44" fill="#181822"/><rect x="64" y="84" width="22" height="56" fill="#12121a"/><rect x="130" y="92" width="20" height="48" fill="#181822"/><circle cx="70" cy="96" r="2" fill="${c2}"/><circle cx="78" cy="108" r="2" fill="${c2}"/>`,
+        piano: `<circle cx="100" cy="100" r="68" fill="none" stroke="${c2}" stroke-width="1.5" opacity="0.5"/><path d="M50 135 C70 70, 130 70, 150 135" fill="none" stroke="${c2}" stroke-width="3"/><line x1="65" y1="65" x2="65" y2="140" stroke="#fff" stroke-width="1" opacity="0.25"/><line x1="88" y1="55" x2="88" y2="145" stroke="#fff" stroke-width="1" opacity="0.25"/><line x1="112" y1="55" x2="112" y2="145" stroke="#fff" stroke-width="1" opacity="0.25"/><line x1="135" y1="65" x2="135" y2="140" stroke="#fff" stroke-width="1" opacity="0.25"/>`,
+        synth: `<circle cx="100" cy="88" r="42" fill="url(#g)"/><line x1="50" y1="95" x2="150" y2="95" stroke="#09090c" stroke-width="3"/><line x1="50" y1="106" x2="150" y2="106" stroke="#09090c" stroke-width="4"/><line x1="50" y1="118" x2="150" y2="118" stroke="#09090c" stroke-width="5"/><path d="M0 150 L200 150 M20 135 L180 135 M40 165 L160 165" stroke="${c2}" stroke-width="1.5" opacity="0.7"/>`,
+        rain: `<circle cx="100" cy="100" r="54" fill="none" stroke="${c2}" stroke-width="1.2" opacity="0.4"/><circle cx="100" cy="100" r="34" fill="none" stroke="${c2}" stroke-width="1.2" opacity="0.6"/><line x1="65" y1="45" x2="55" y2="75" stroke="${c2}" stroke-width="2" stroke-linecap="round"/><line x1="105" y1="35" x2="95" y2="65" stroke="#fff" stroke-width="1.5" opacity="0.7" stroke-linecap="round"/><line x1="140" y1="55" x2="130" y2="85" stroke="${c2}" stroke-width="2" stroke-linecap="round"/><line x1="80" y1="120" x2="70" y2="150" stroke="#fff" stroke-width="1.5" opacity="0.5" stroke-linecap="round"/>`,
+        space: `<ellipse cx="100" cy="100" rx="68" ry="22" fill="none" stroke="${c2}" stroke-width="2" transform="rotate(-24 100 100)" opacity="0.8"/><circle cx="100" cy="100" r="28" fill="url(#g)"/><circle cx="48" cy="54" r="2.2" fill="#fff"/><circle cx="152" cy="62" r="1.8" fill="#fff"/><circle cx="144" cy="148" r="2.5" fill="${c2}"/><circle cx="56" cy="140" r="1.5" fill="#fff"/>`
+      };
+      return `
+        <svg viewBox="0 0 200 200" class="w-full h-full">
+          <defs>
+            <linearGradient id="bg-${motif}" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="${c1}"/>
+              <stop offset="100%" stop-color="${c3}"/>
+            </linearGradient>
+            <linearGradient id="g" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="${c2}"/>
+              <stop offset="100%" stop-color="${c1}"/>
+            </linearGradient>
+          </defs>
+          <rect width="200" height="200" fill="url(#bg-${motif})"/>
+          ${motifs[motif] || ''}
+        </svg>`;
+    }
+
+    // =========================================================================
+    // 2. DEMO TRACKS DATA
+    // =========================================================================
+    const DEMO_TRACKS = [
+      {
+        id: 'demo-lofi',
+        title: 'Lofi Đêm Hà Nội',
+        artist: 'AURA Studio • Chillhop & Rhodes',
+        genre: 'LOFI HI-FI',
+        type: 'audio',
+        isDemo: true,
+        synthType: 'lofi',
+        duration: 32,
+        accent: '#d4af37',
+        accentRgb: '212, 175, 55',
+        accentSec: '#f59e0b',
+        cover: createCoverSVG('#1f170a', '#d4af37', '#0c0a08', 'lofi'),
+        favorite: true,
+        lyrics: [
+          { t: 0, text: '♪ Nhịp phố đêm Hà Nội dịu dàng trôi ♪' },
+          { t: 5, text: 'Ánh đèn vàng hắt nhẹ qua khung cửa kính' },
+          { t: 10, text: 'Tách trà ấm hương nhài còn vương khói' },
+          { t: 16, text: 'Tiếng phím Rhodes ngân vang giữa màn sương' },
+          { t: 22, text: 'Gác lại mọi âu lo ngoài hiên vắng' },
+          { t: 27, text: 'Để giai điệu chậm rãi ôm lấy tâm hồn...' }
+        ]
+      },
+      {
+        id: 'demo-piano',
+        title: 'Piano Cổ Điển',
+        artist: 'AURA Chamber • Nocturne in C',
+        genre: 'CLASSICAL',
+        type: 'audio',
+        isDemo: true,
+        synthType: 'piano',
+        duration: 32,
+        accent: '#e2e8f0',
+        accentRgb: '226, 232, 240',
+        accentSec: '#94a3b8',
+        cover: createCoverSVG('#1e222b', '#e2e8f0', '#0a0b0e', 'piano'),
+        favorite: false,
+        lyrics: [
+          { t: 0, text: '♪ Khúc Dạ Khúc trên phím đàn ngà ♪' },
+          { t: 6, text: 'Từng nốt trầm lắng đọng như giọt sương mai' },
+          { t: 12, text: 'Giai điệu ngân nga trong khán phòng tĩnh lặng' },
+          { t: 18, text: 'Một chút hoài niệm, một chút bình yên' },
+          { t: 25, text: 'Vang vọng mãi trong không gian vô tận...' }
+        ]
+      },
+      {
+        id: 'demo-synth',
+        title: 'Synthwave Hoàng Hôn',
+        artist: 'Neon Horizon • Analog 1984',
+        genre: 'SYNTHWAVE',
+        type: 'audio',
+        isDemo: true,
+        synthType: 'synth',
+        duration: 32,
+        accent: '#f43f5e',
+        accentRgb: '244, 63, 94',
+        accentSec: '#fb923c',
+        cover: createCoverSVG('#2a0d1c', '#f43f5e', '#120818', 'synth'),
+        favorite: true,
+        lyrics: [
+          { t: 0, text: '♪ Đại lộ ánh sáng lúc hoàng hôn buông ♪' },
+          { t: 6, text: 'Sóng analog ấm áp cuộn trào theo nhịp bass' },
+          { t: 12, text: 'Chân trời rực hồng sắc màu hoài cổ' },
+          { t: 18, text: 'Lướt đi giữa thành phố không ngủ' },
+          { t: 25, text: 'Nơi thời gian ngừng lại ở thập niên 80...' }
+        ]
+      },
+      {
+        id: 'demo-rain',
+        title: 'Acoustic Mưa Nhẹ',
+        artist: 'Mộc & Mưa • Unplugged Session',
+        genre: 'ACOUSTIC',
+        type: 'audio',
+        isDemo: true,
+        synthType: 'rain',
+        duration: 32,
+        accent: '#10b981',
+        accentRgb: '16, 185, 129',
+        accentSec: '#34d399',
+        cover: createCoverSVG('#0a201a', '#10b981', '#07110e', 'rain'),
+        favorite: false,
+        lyrics: [
+          { t: 0, text: '♪ Tiếng mưa rơi tí tách bên mái hiên ♪' },
+          { t: 6, text: 'Dây đàn mộc ngân lên từng hợp âm trong trẻo' },
+          { t: 13, text: 'Mùi đất ẩm hòa quyện cùng gió mát' },
+          { t: 20, text: 'Khoảnh khắc bình yên chẳng cần vội vã' },
+          { t: 26, text: 'Lắng nghe thiên nhiên hát khúc ru dịu êm...' }
+        ]
+      },
+      {
+        id: 'demo-space',
+        title: 'Ambient Không Gian',
+        artist: 'Deep Cosmos • 432Hz Drift',
+        genre: 'AMBIENT',
+        type: 'audio',
+        isDemo: true,
+        synthType: 'space',
+        duration: 32,
+        accent: '#8b5cf6',
+        accentRgb: '139, 92, 246',
+        accentSec: '#38bdf8',
+        cover: createCoverSVG('#140e29', '#8b5cf6', '#060814', 'space'),
+        favorite: false,
+        lyrics: [
+          { t: 0, text: '♪ Trôi giữa dải ngân hà tĩnh mịch ♪' },
+          { t: 7, text: 'Những dải âm thanh mở rộng vô biên' },
+          { t: 14, text: 'Ánh sao xa lấp lánh qua tầng mây bụi' },
+          { t: 21, text: 'Hít thở sâu và cảm nhận sự thư thái' },
+          { t: 27, text: 'Hòa mình vào vũ trụ bao la...' }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 3. WEB AUDIO SYNTHESIZER (OfflineAudioContext -> WAV Blob)
+    // =========================================================================
+    const synthCache = new Map();
+
+    function audioBufferToWavBlob(buffer) {
+      const numChannels = buffer.numberOfChannels;
+      const sampleRate = buffer.sampleRate;
+      const format = 1; // PCM
+      const bitDepth = 16;
+      const length = buffer.length * numChannels * (bitDepth / 8);
+      const arrayBuffer = new ArrayBuffer(44 + length);
+      const view = new DataView(arrayBuffer);
+
+      function writeStr(offset, str) {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      }
+
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + length, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, format, true);
+      view.setUint16(22, numChannels, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * numChannels * (bitDepth / 8), true);
+      view.setUint16(32, numChannels * (bitDepth / 8), true);
+      view.setUint16(34, bitDepth, true);
+      writeStr(36, 'data');
+      view.setUint32(40, length, true);
+
+      const channels = [];
+      for (let c = 0; c < numChannels; c++) channels.push(buffer.getChannelData(c));
+
+      let offset = 44;
+      for (let i = 0; i < buffer.length; i++) {
+        for (let c = 0; c < numChannels; c++) {
+          let s = Math.max(-1, Math.min(1, channels[c][i]));
+          view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+          offset += 2;
+        }
+      }
+      return new Blob([arrayBuffer], { type: 'audio/wav' });
+    }
+
+    async function synthesizeDemoTrack(type, duration = 32) {
+      if (synthCache.has(type)) return synthCache.get(type);
+
+      const sampleRate = 22050; // Nhanh, mượt, đủ ấm áp và chi tiết
+      const offline = new OfflineAudioContext(2, sampleRate * duration, sampleRate);
+
+      const master = offline.createGain();
+      master.gain.value = 0.72;
+      master.connect(offline.destination);
+
+      // Helper: Play a warm note
+      function playNote(freq, start, dur, wave = 'sine', vol = 0.14, attack = 0.04, cutoff = 2600) {
+        const osc = offline.createOscillator();
+        const filter = offline.createBiquadFilter();
+        const gain = offline.createGain();
+        osc.type = wave;
+        osc.frequency.setValueAtTime(freq, start);
+
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(cutoff, start);
+
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(vol, start + attack);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + dur);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(master);
+        osc.start(start);
+        osc.stop(start + dur + 0.05);
+      }
+
+      if (type === 'lofi') {
+        // Lofi Chillhop: Warm Maj7/Min7 Rhodes chords + mellow bass + soft beat
+        const chords = [
+          [261.63, 329.63, 392.00, 493.88], // Cmaj7
+          [220.00, 261.63, 329.63, 392.00], // Am7
+          [174.61, 220.00, 261.63, 329.63], // Fmaj7
+          [196.00, 246.94, 293.66, 349.23]  // G7
+        ];
+        const barDur = 2.0;
+        for (let bar = 0; bar < duration / barDur; bar++) {
+          const t = bar * barDur;
+          const ch = chords[bar % chords.length];
+          ch.forEach((f, idx) => playNote(f, t + idx * 0.04, barDur * 0.95, 'triangle', 0.09, 0.08, 1400));
+          playNote(ch[0] / 2, t, barDur * 0.9, 'sine', 0.18, 0.05, 400);
+
+          // Soft lo-fi kick on beat 1 and 3
+          [0, 1.0].forEach(offset => {
+            const kick = offline.createOscillator();
+            const kg = offline.createGain();
+            kick.frequency.setValueAtTime(110, t + offset);
+            kick.frequency.exponentialRampToValueAtTime(38, t + offset + 0.14);
+            kg.gain.setValueAtTime(0.28, t + offset);
+            kg.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.18);
+            kick.connect(kg);
+            kg.connect(master);
+            kick.start(t + offset);
+            kick.stop(t + offset + 0.2);
+          });
+        }
+      } else if (type === 'piano') {
+        // Classical Piano Nocturne arpeggios
+        const prog = [
+          [261.63, 329.63, 392.00, 523.25],
+          [220.00, 329.63, 440.00, 523.25],
+          [174.61, 261.63, 349.23, 440.00],
+          [196.00, 293.66, 392.00, 493.88]
+        ];
+        const melody = [659.25, 587.33, 523.25, 493.88, 523.25, 659.25, 783.99, 659.25];
+        for (let i = 0; i < duration / 2; i++) {
+          const t = i * 2;
+          const notes = prog[i % prog.length];
+          notes.forEach((f, idx) => {
+            playNote(f, t + idx * 0.35, 1.8, 'triangle', 0.11, 0.02, 2200);
+            playNote(f * 2, t + idx * 0.35, 1.2, 'sine', 0.03, 0.02, 3200);
+          });
+          playNote(melody[i % melody.length], t + 0.5, 1.6, 'sine', 0.12, 0.03, 2800);
+        }
+      } else if (type === 'synth') {
+        // Synthwave: Pulsing bass + lush pads + retro lead
+        const bassNotes = [110.0, 110.0, 87.31, 98.0];
+        const pads = [
+          [220, 261.63, 329.63],
+          [220, 261.63, 329.63],
+          [174.61, 220, 261.63],
+          [196, 246.94, 293.66]
+        ];
+        for (let bar = 0; bar < duration / 2; bar++) {
+          const t = bar * 2;
+          const b = bassNotes[bar % bassNotes.length];
+          for (let step = 0; step < 8; step++) {
+            playNote(b, t + step * 0.25, 0.22, 'sawtooth', 0.12, 0.01, 750);
+          }
+          pads[bar % pads.length].forEach(f => {
+            playNote(f, t, 2.0, 'sawtooth', 0.055, 0.25, 1300);
+          });
+        }
+      } else if (type === 'rain') {
+        // Acoustic Guitar Plucks + Soft Filtered Rain Noise
+        const noiseLen = sampleRate * duration;
+        const noiseBuf = offline.createBuffer(2, noiseLen, sampleRate);
+        for (let c = 0; c < 2; c++) {
+          const data = noiseBuf.getChannelData(c);
+          let last = 0;
+          for (let i = 0; i < noiseLen; i++) {
+            const white = Math.random() * 2 - 1;
+            data[i] = (last + 0.03 * white) / 1.03;
+            last = data[i];
+          }
+        }
+        const rainSrc = offline.createBufferSource();
+        rainSrc.buffer = noiseBuf;
+        const rainFilter = offline.createBiquadFilter();
+        rainFilter.type = 'bandpass';
+        rainFilter.frequency.value = 1100;
+        const rainGain = offline.createGain();
+        rainGain.gain.value = 0.22;
+        rainSrc.connect(rainFilter);
+        rainFilter.connect(rainGain);
+        rainGain.connect(master);
+        rainSrc.start(0);
+
+        const chords = [
+          [196.00, 246.94, 293.66, 392.00],
+          [164.81, 246.94, 329.63, 392.00],
+          [130.81, 196.00, 261.63, 329.63],
+          [146.83, 220.00, 293.66, 369.99]
+        ];
+        for (let bar = 0; bar < duration / 2; bar++) {
+          const t = bar * 2;
+          chords[bar % chords.length].forEach((f, idx) => {
+            playNote(f, t + idx * 0.28, 1.5, 'triangle', 0.12, 0.01, 1800);
+          });
+        }
+      } else {
+        // Ambient Space: Deep evolving pads & shimmering bells
+        const drones = [130.81, 196.00, 246.94, 293.66];
+        for (let seg = 0; seg < duration / 4; seg++) {
+          const t = seg * 4;
+          drones.forEach((f, idx) => {
+            playNote(f * (seg % 2 === 0 ? 1 : 0.94), t, 4.4, 'sine', 0.09, 1.2, 900);
+          });
+          playNote(523.25 * (1 + (seg % 3) * 0.25), t + 1.5, 2.5, 'sine', 0.06, 0.4, 2200);
+        }
+      }
+
+      const rendered = await offline.startRendering();
+      const blob = audioBufferToWavBlob(rendered);
+      const url = URL.createObjectURL(blob);
+      synthCache.set(type, url);
+      return url;
+    }
+
+    // =========================================================================
+    // 4. APPLICATION STATE & DOM REFERENCES
+    // =========================================================================
+    const state = {
+      playlist: [...DEMO_TRACKS],
+      currentIndex: 0,
+      isPlaying: false,
+      shuffle: false,
+      repeat: 'off', // 'off' | 'all' | 'one'
+      filterFavOnly: false,
+      searchQuery: '',
+      vizIndex: 0, // 0..9 (10 mẫu sóng âm)
+      eqGains: [0, 0, 0, 0, 0],
+      sleepRemainingSec: 0,
+      sleepInterval: null,
+      audioInitialized: false,
+      lastVolume: 0.85
+    };
+
+    // =========================================================================
+    // 5. DOM ELEMENT REFERENCES
+    // =========================================================================
+    const mediaEl = document.getElementById('mediaElement');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const playIcon = document.getElementById('playIcon');
+    const pauseIcon = document.getElementById('pauseIcon');
+    const vinylDisc = document.getElementById('vinylDisc');
+    const coverArt = document.getElementById('coverArt');
+    const audioStage = document.getElementById('audioStage');
+    const videoStage = document.getElementById('videoStage');
+    const trackTitle = document.getElementById('trackTitle');
+    const trackArtist = document.getElementById('trackArtist');
+    const trackBadge = document.getElementById('trackBadge');
+    const synthStatus = document.getElementById('synthStatus');
+    const seekBarContainer = document.getElementById('seekBarContainer');
+    const seekFill = document.getElementById('seekFill');
+    const seekThumb = document.getElementById('seekThumb');
+    const seekTooltip = document.getElementById('seekTooltip');
+    const currentTimeEl = document.getElementById('currentTime');
+    const durationEl = document.getElementById('duration');
+    const volumeSlider = document.getElementById('volumeSlider');
+    const volumePercent = document.getElementById('volumePercent');
+    const muteBtn = document.getElementById('muteBtn');
+    const volHighIcon = document.getElementById('volHighIcon');
+    const volMuteIcon = document.getElementById('volMuteIcon');
+    const favCurrentBtn = document.getElementById('favCurrentBtn');
+    const favCurrentIcon = document.getElementById('favCurrentIcon');
+    const playlistContainer = document.getElementById('playlistContainer');
+    const lyricsContainer = document.getElementById('lyricsContainer');
+    const vizCanvas = document.getElementById('visualizerCanvas');
+    const vizCtx = vizCanvas.getContext('2d');
+
+    // =========================================================================
+    // 6. WEB AUDIO API GRAPH (5-BAND EQUALIZER + ANALYSER)
+    // =========================================================================
+    let audioCtx = null;
+    let mediaSource = null;
+    let eqFilters = [];
+    let analyserNode = null;
+
+    const EQ_PRESETS = {
+      flat: [0, 0, 0, 0, 0],
+      bass: [7, 4, 0, -1, 1],
+      vocal: [-2, 1, 5, 4, 1],
+      lofi: [3, 2, -1, -4, -6],
+      cinema: [6, 3, -2, 3, 5]
+    };
+
+    function initAudioGraph() {
+      if (state.audioInitialized) {
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        return;
+      }
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContextClass();
+        mediaSource = audioCtx.createMediaElementSource(mediaEl);
+
+        const freqs = [60, 230, 910, 3600, 14000];
+        const types = ['lowshelf', 'peaking', 'peaking', 'peaking', 'highshelf'];
+        eqFilters = freqs.map((freq, i) => {
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = types[i];
+          filter.frequency.value = freq;
+          filter.Q.value = 1.0;
+          filter.gain.value = state.eqGains[i] || 0;
+          return filter;
+        });
+
+        analyserNode = audioCtx.createAnalyser();
+        analyserNode.fftSize = 256;
+        analyserNode.smoothingTimeConstant = 0.82;
+
+        let prevNode = mediaSource;
+        eqFilters.forEach(filter => {
+          prevNode.connect(filter);
+          prevNode = filter;
+        });
+        prevNode.connect(analyserNode);
+        analyserNode.connect(audioCtx.destination);
+
+        state.audioInitialized = true;
+      } catch (err) {
+        console.warn('Web Audio API fallback:', err);
+      }
+    }
+
+    // =========================================================================
+    // 7. PLAYER CORE CONTROLS & TRACK LOADING
+    // =========================================================================
+    function applyTheme(track) {
+      const root = document.documentElement;
+      root.style.setProperty('--accent', track.accent || '#d4af37');
+      root.style.setProperty('--accent-rgb', track.accentRgb || '212, 175, 55');
+      root.style.setProperty('--accent-secondary', track.accentSec || '#f59e0b');
+      document.getElementById('orb1').style.background = `radial-gradient(circle, ${track.accent || '#d4af37'}, transparent 70%)`;
+      document.getElementById('orb2').style.background = `radial-gradient(circle, ${track.accentSec || '#f59e0b'}, transparent 70%)`;
+    }
+
+    function setPlayingUI(isPlaying) {
+      state.isPlaying = isPlaying;
+      playIcon.classList.toggle('hidden', isPlaying);
+      pauseIcon.classList.toggle('hidden', !isPlaying);
+      vinylDisc.classList.toggle('playing', isPlaying);
+      renderPlaylist();
+    }
+
+    function updateFavoriteUI() {
+      const track = state.playlist[state.currentIndex];
+      if (!track) return;
+      favCurrentIcon.setAttribute('fill', track.favorite ? 'currentColor' : 'none');
+      favCurrentBtn.classList.toggle('text-rose-400', track.favorite);
+      favCurrentBtn.classList.toggle('text-zinc-400', !track.favorite);
+    }
+
+    async function loadTrack(index, autoPlay = false) {
+      if (index < 0 || index >= state.playlist.length) return;
+      state.currentIndex = index;
+      const track = state.playlist[index];
+
+      applyTheme(track);
+      trackTitle.textContent = track.title;
+      trackArtist.textContent = track.artist;
+      trackBadge.textContent = track.genre || (track.type === 'video' ? 'VIDEO HD' : 'LOCAL AUDIO');
+
+      const isVideo = track.type === 'video';
+      audioStage.classList.toggle('hidden', isVideo);
+      videoStage.classList.toggle('hidden', !isVideo);
+      if (!isVideo) {
+        coverArt.innerHTML = track.cover || createCoverSVG('#1f170a', track.accent || '#d4af37', '#0c0a08', 'lofi');
+      }
+
+      seekFill.style.width = '0%';
+      seekThumb.style.left = '0%';
+      currentTimeEl.textContent = '0:00';
+      durationEl.textContent = formatTime(track.duration || 0);
+
+      updateFavoriteUI();
+      renderLyrics(track);
+      renderPlaylist();
+
+      if (track.isDemo) {
+        synthStatus.classList.remove('hidden');
+        const url = await synthesizeDemoTrack(track.synthType, track.duration || 32);
+        synthStatus.classList.add('hidden');
+        if (state.currentIndex !== index) return;
+        mediaEl.src = url;
+      } else {
+        mediaEl.src = track.url;
+      }
+
+      mediaEl.playbackRate = parseFloat(document.getElementById('speedSelect').value) || 1;
+      if (autoPlay) {
+        await playMedia();
+      } else {
+        setPlayingUI(false);
+      }
+    }
+
+    async function playMedia() {
+      initAudioGraph();
+      try {
+        await mediaEl.play();
+        setPlayingUI(true);
+      } catch (err) {
+        setPlayingUI(false);
+      }
+    }
+
+    function pauseMedia() {
+      mediaEl.pause();
+      setPlayingUI(false);
+    }
+
+    function togglePlay() {
+      if (!mediaEl.src) {
+        loadTrack(state.currentIndex, true);
+        return;
+      }
+      if (mediaEl.paused) playMedia();
+      else pauseMedia();
+    }
+
+    function nextTrack() {
+      if (state.shuffle && state.playlist.length > 1) {
+        let randIdx;
+        do {
+          randIdx = Math.floor(Math.random() * state.playlist.length);
+        } while (randIdx === state.currentIndex);
+        loadTrack(randIdx, true);
+      } else {
+        const nextIdx = (state.currentIndex + 1) % state.playlist.length;
+        loadTrack(nextIdx, true);
+      }
+    }
+
+    function prevTrack() {
+      if (mediaEl.currentTime > 3) {
+        mediaEl.currentTime = 0;
+        return;
+      }
+      const prevIdx = (state.currentIndex - 1 + state.playlist.length) % state.playlist.length;
+      loadTrack(prevIdx, true);
+    }
+
+    // =========================================================================
+    // 8. PLAYLIST, LYRICS & FILE UPLOAD RENDERING
+    // =========================================================================
+    function renderPlaylist() {
+      const q = state.searchQuery.trim().toLowerCase();
+      playlistContainer.innerHTML = '';
+
+      const filtered = state.playlist
+        .map((track, idx) => ({ track, idx }))
+        .filter(({ track }) => {
+          if (state.filterFavOnly && !track.favorite) return false;
+          if (q && !track.title.toLowerCase().includes(q) && !track.artist.toLowerCase().includes(q)) return false;
+          return true;
+        });
+
+      if (filtered.length === 0) {
+        playlistContainer.innerHTML = `<div class="text-center text-xs text-zinc-500 py-10">Không tìm thấy bài hát phù hợp.</div>`;
+        return;
+      }
+
+      filtered.forEach(({ track, idx }) => {
+        const isCurrent = idx === state.currentIndex;
+        const row = document.createElement('div');
+        row.dataset.index = idx;
+        row.className = `track-item group flex items-center justify-between gap-2.5 p-2.5 rounded-2xl cursor-pointer transition ${
+          isCurrent ? 'bg-white/12 border accent-border' : 'hover:bg-white/5 border border-transparent'
+        }`;
+
+        const thumbHtml = track.type === 'video'
+          ? `<div class="w-10 h-10 rounded-xl bg-zinc-800 flex items-center justify-center accent-text shrink-0"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg></div>`
+          : `<div class="w-10 h-10 rounded-xl overflow-hidden shrink-0">${track.cover}</div>`;
+
+        const eqBarsHtml = isCurrent && state.isPlaying
+          ? `<div class="flex items-end gap-0.5 h-3.5 mr-1"><span class="mini-bar"></span><span class="mini-bar"></span><span class="mini-bar"></span></div>`
+          : '';
+
+        row.innerHTML = `
+          <div class="flex items-center gap-3 min-w-0">
+            ${thumbHtml}
+            <div class="min-w-0">
+              <p class="text-xs font-semibold truncate ${isCurrent ? 'accent-text' : 'text-white'}">${track.title}</p>
+              <p class="text-[11px] text-zinc-400 truncate">${track.artist}</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            ${eqBarsHtml}
+            <button data-fav="${idx}" title="Yêu thích" class="p-1.5 rounded-lg hover:bg-white/10 ${track.favorite ? 'text-rose-400' : 'text-zinc-500 hover:text-zinc-300'} transition">
+              <svg class="w-4 h-4" fill="${track.favorite ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"/>
+              </svg>
+            </button>
+            ${!track.isDemo ? `<button data-del="${idx}" title="Xóa khỏi danh sách" class="p-1.5 rounded-lg hover:bg-white/10 text-zinc-500 hover:text-rose-400 transition text-xs">✕</button>` : ''}
+          </div>
+        `;
+        playlistContainer.appendChild(row);
+      });
+    }
+
+    function renderLyrics(track) {
+      if (!track.lyrics || track.lyrics.length === 0) {
+        lyricsContainer.innerHTML = `
+          <div class="py-12 text-zinc-400 text-xs space-y-2">
+            <p class="text-sm font-medium text-white">${track.title}</p>
+            <p>Tệp phương tiện cá nhân chưa có lời bài hát đồng bộ.</p>
+          </div>`;
+        return;
+      }
+      lyricsContainer.innerHTML = track.lyrics.map((line, i) => `
+        <p data-time="${line.t}" data-lyric-idx="${i}" class="lyric-line cursor-pointer text-sm text-zinc-400 hover:text-white py-1.5 px-3 rounded-xl transition-all duration-300">
+          ${line.text}
+        </p>
+      `).join('');
+    }
+
+    function syncLyrics(currentTime) {
+      const lines = lyricsContainer.querySelectorAll('.lyric-line');
+      if (!lines.length) return;
+      let activeIdx = 0;
+      lines.forEach((line, idx) => {
+        const t = parseFloat(line.dataset.time);
+        if (currentTime >= t) activeIdx = idx;
+      });
+      lines.forEach((line, idx) => {
+        const isActive = idx === activeIdx;
+        line.classList.toggle('text-white', isActive);
+        line.classList.toggle('font-semibold', isActive);
+        line.classList.toggle('scale-105', isActive);
+        line.classList.toggle('bg-white/10', isActive);
+        line.classList.toggle('text-zinc-400', !isActive);
+      });
+    }
+
+    function handleFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const startIndex = state.playlist.length;
+      let addedCount = 0;
+
+      files.forEach(file => {
+        const isVideo = file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name);
+        const isAudio = file.type.startsWith('audio/') || /\.(mp3|wav|ogg|flac|m4a)$/i.test(file.name);
+        if (!isVideo && !isAudio) return;
+
+        const cleanName = file.name.replace(/\.[^/.]+$/, '');
+        state.playlist.push({
+          id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+          title: cleanName,
+          artist: isVideo ? 'Tệp Video Cá Nhân' : 'Tệp Âm Thanh Cá Nhân',
+          genre: isVideo ? 'VIDEO' : 'LOCAL AUDIO',
+          type: isVideo ? 'video' : 'audio',
+          isDemo: false,
+          url: URL.createObjectURL(file),
+          duration: 0,
+          accent: '#d4af37',
+          accentRgb: '212, 175, 55',
+          accentSec: '#f59e0b',
+          cover: createCoverSVG('#181822', '#d4af37', '#09090c', 'space'),
+          favorite: false,
+          lyrics: []
+        });
+        addedCount++;
+      });
+
+      if (addedCount > 0) {
+        renderPlaylist();
+        showToast(`Đã thêm ${addedCount} tệp vào danh sách phát`);
+        loadTrack(startIndex, true);
+      } else {
+        showToast('Định dạng tệp không được hỗ trợ');
+      }
+    }
+
+    // =========================================================================
+    // 9. FORMATTING & TOAST UTILITIES
+    // =========================================================================
+    function formatTime(seconds) {
+      if (!isFinite(seconds) || seconds < 0) return '0:00';
+      const mins = Math.floor(seconds / 60);
+      const secs = Math.floor(seconds % 60);
+      return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const toastEl = document.getElementById('toast');
+      const toastMsgEl = document.getElementById('toastMsg');
+      toastMsgEl.textContent = msg;
+      toastEl.classList.remove('opacity-0', 'translate-y-3');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastEl.classList.add('opacity-0', 'translate-y-3');
+      }, 2400);
+    }
+
+    // =========================================================================
+    // 10. HTML5 CANVAS AUDIO VISUALIZER (10 DISTINCT MODERN MODES)
+    // =========================================================================
+    const VIZ_MODES = [
+      { id: 0, name: '01. Dải Tần Gương Đối Xứng' },
+      { id: 1, name: '02. Sóng Lụa Đa Tầng' },
+      { id: 2, name: '03. Vòng Xoáy Năng Lượng' },
+      { id: 3, name: '04. Ma Trận LED Hổ Phách' },
+      { id: 4, name: '05. Dao Động Kế Laser' },
+      { id: 5, name: '06. Tinh Vân Hạt Vũ Trụ' },
+      { id: 6, name: '07. Đỉnh Núi Synthwave 3D' },
+      { id: 7, name: '08. Nhịp Đập Lỏng Plasma' },
+      { id: 8, name: '09. Cánh Hoa Sóng Âm' },
+      { id: 9, name: '10. Thanh Phổ Tối Giản' }
+    ];
+
+    // Trạng thái nội bộ cho các hiệu ứng vật lý (Peak hold, Hạt vũ trụ, Sóng 3D)
+    const vizPhysics = {
+      peaks: new Float32Array(64),
+      smoothCaps: new Float32Array(48),
+      particles: Array.from({ length: 42 }, (_, i) => ({
+        x: (i * 0.237) % 1,
+        y: (i * 0.618) % 1,
+        vx: (Math.random() - 0.5) * 0.002,
+        vy: (Math.random() - 0.5) * 0.002,
+        size: 1.4 + (i % 3) * 0.8,
+        hueShift: i * 8
+      })),
+      hudTimer: null
+    };
+
+    function setVisualizerMode(newIdx, showHud = true) {
+      const total = VIZ_MODES.length;
+      state.vizIndex = ((newIdx % total) + total) % total;
+      const selectEl = document.getElementById('vizSelect');
+      if (selectEl) selectEl.value = String(state.vizIndex);
+
+      if (showHud) {
+        const hud = document.getElementById('vizHudBadge');
+        if (hud) {
+          hud.textContent = VIZ_MODES[state.vizIndex].name;
+          hud.classList.remove('opacity-0');
+          clearTimeout(vizPhysics.hudTimer);
+          vizPhysics.hudTimer = setTimeout(() => hud.classList.add('opacity-0'), 1800);
+        }
+      }
+    }
+
+    function resizeVisualizer() {
+      const rect = vizCanvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      vizCanvas.width = rect.width * dpr;
+      vizCanvas.height = rect.height * dpr;
+      vizCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawVisualizer() {
+      requestAnimationFrame(drawVisualizer);
+      const w = vizCanvas.parentElement.clientWidth;
+      const h = vizCanvas.parentElement.clientHeight;
+      if (!w || !h) return;
+
+      vizCtx.clearRect(0, 0, w, h);
+
+      const style = getComputedStyle(document.documentElement);
+      const accent = style.getPropertyValue('--accent').trim() || '#d4af37';
+      const accentRgb = style.getPropertyValue('--accent-rgb').trim() || '212, 175, 55';
+      const accentSec = style.getPropertyValue('--accent-secondary').trim() || '#f59e0b';
+      const now = performance.now() * 0.001;
+
+      let freqData = new Uint8Array(128);
+      let timeData = new Uint8Array(128).fill(128);
+
+      if (analyserNode && state.isPlaying) {
+        freqData = new Uint8Array(analyserNode.frequencyBinCount);
+        timeData = new Uint8Array(analyserNode.frequencyBinCount);
+        analyserNode.getByteFrequencyData(freqData);
+        analyserNode.getByteTimeDomainData(timeData);
+      } else {
+        // Chuyển động thở nhẹ nhàng tinh tế khi đang tạm dừng để xem trước 10 mẫu
+        for (let i = 0; i < freqData.length; i++) {
+          const wave = Math.sin(now * 2.2 + i * 0.22) * 18 + Math.cos(now * 1.4 - i * 0.12) * 12;
+          freqData[i] = Math.max(8, 34 + wave);
+          timeData[i] = 128 + Math.sin(now * 3 + i * 0.25) * 14;
+        }
+      }
+
+      // Tính năng lượng Bass / Mid / Treble
+      let bassSum = 0, midSum = 0, trebleSum = 0;
+      for (let i = 0; i < 10; i++) bassSum += freqData[i];
+      for (let i = 10; i < 36; i++) midSum += freqData[i];
+      for (let i = 36; i < 72; i++) trebleSum += freqData[i];
+      const bass = bassSum / (10 * 255);
+      const mid = midSum / (26 * 255);
+      const treble = trebleSum / (36 * 255);
+
+      const grad = vizCtx.createLinearGradient(0, h, w, 0);
+      grad.addColorStop(0, accent);
+      grad.addColorStop(1, accentSec);
+
+      switch (state.vizIndex) {
+        // 01. DẢI TẦN GƯƠNG ĐỐI XỨNG (Mirrored Neon Bars + Peak Hold Dots)
+        case 0: {
+          const count = 48;
+          const gap = 4;
+          const barW = Math.max(3, (w - gap * (count - 1)) / count);
+          const cy = h / 2;
+          for (let i = 0; i < count; i++) {
+            const val = freqData[i] / 255;
+            const halfH = Math.max(3, val * (cy - 10));
+            if (halfH > vizPhysics.peaks[i]) vizPhysics.peaks[i] = halfH;
+            else vizPhysics.peaks[i] = Math.max(3, vizPhysics.peaks[i] - 0.65);
+
+            const x = i * (barW + gap);
+            vizCtx.fillStyle = grad;
+            vizCtx.beginPath();
+            vizCtx.roundRect(x, cy - halfH, barW, halfH * 2, 4);
+            vizCtx.fill();
+
+            // Hạt đỉnh (Peak hold)
+            vizCtx.fillStyle = '#ffffff';
+            vizCtx.beginPath();
+            vizCtx.arc(x + barW / 2, cy - vizPhysics.peaks[i] - 3, 1.6, 0, Math.PI * 2);
+            vizCtx.arc(x + barW / 2, cy + vizPhysics.peaks[i] + 3, 1.6, 0, Math.PI * 2);
+            vizCtx.fill();
+          }
+          break;
+        }
+
+        // 02. SÓNG LỤA ĐA TẦNG (Aurora Silk Waves)
+        case 1: {
+          const layers = [
+            { alpha: 0.22, speed: 1.4, freq: 0.014, amp: 0.42, color: accentSec },
+            { alpha: 0.30, speed: 2.1, freq: 0.020, amp: 0.36, color: accent },
+            { alpha: 0.42, speed: -1.7, freq: 0.028, amp: 0.30, color: '#38bdf8' },
+            { alpha: 0.65, speed: 2.8, freq: 0.018, amp: 0.25, color: accent }
+          ];
+          layers.forEach((layer, idx) => {
+            vizCtx.beginPath();
+            vizCtx.moveTo(0, h);
+            const steps = 64;
+            for (let s = 0; s <= steps; s++) {
+              const ratio = s / steps;
+              const x = ratio * w;
+              const fIdx = Math.floor(ratio * 48);
+              const energy = (freqData[fIdx] / 255) * h * layer.amp;
+              const envelope = Math.sin(ratio * Math.PI);
+              const y = h * 0.65 - (Math.sin(x * layer.freq + now * layer.speed + idx) * 0.5 + 0.5) * energy * envelope - 6;
+              vizCtx.lineTo(x, y);
+            }
+            vizCtx.lineTo(w, h);
+            vizCtx.closePath();
+            vizCtx.save();
+            vizCtx.globalAlpha = layer.alpha;
+            vizCtx.fillStyle = layer.color;
+            vizCtx.fill();
+            vizCtx.restore();
+          });
+          break;
+        }
+
+        // 03. VÒNG XOÁY NĂNG LƯỢNG (Radial Cyber Ring + Orbiting Sparks)
+        case 2: {
+          const cx = w / 2;
+          const cy = h / 2;
+          const baseR = Math.min(w, h) * (0.24 + bass * 0.07);
+          const count = 60;
+
+          // Vòng hào quang lõi bass
+          vizCtx.beginPath();
+          vizCtx.arc(cx, cy, baseR - 3, 0, Math.PI * 2);
+          vizCtx.strokeStyle = `rgba(${accentRgb}, ${0.35 + bass * 0.5})`;
+          vizCtx.lineWidth = 2 + bass * 3;
+          vizCtx.stroke();
+
+          for (let i = 0; i < count; i++) {
+            const angle = (i / count) * Math.PI * 2 + now * 0.45;
+            const amp = (freqData[i % 48] / 255) * (Math.min(w, h) * 0.23);
+            const x1 = cx + Math.cos(angle) * baseR;
+            const y1 = cy + Math.sin(angle) * baseR;
+            const x2 = cx + Math.cos(angle) * (baseR + amp + 3);
+            const y2 = cy + Math.sin(angle) * (baseR + amp + 3);
+
+            vizCtx.strokeStyle = grad;
+            vizCtx.lineWidth = 2.4;
+            vizCtx.lineCap = 'round';
+            vizCtx.beginPath();
+            vizCtx.moveTo(x1, y1);
+            vizCtx.lineTo(x2, y2);
+            vizCtx.stroke();
+          }
+
+          // Hạt sáng quỹ đạo theo Treble
+          for (let p = 0; p < 8; p++) {
+            const a = now * (1.2 + p * 0.15) + (p * Math.PI) / 4;
+            const r = baseR + 14 + treble * 20 + (p % 2) * 8;
+            vizCtx.fillStyle = '#ffffff';
+            vizCtx.beginPath();
+            vizCtx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 1.8, 0, Math.PI * 2);
+            vizCtx.fill();
+          }
+          break;
+        }
+
+        // 04. MA TRẬN LED HỔ PHÁCH (Digital Segmented LED Matrix)
+        case 3: {
+          const cols = 34;
+          const rows = 12;
+          const gapX = 4;
+          const gapY = 3;
+          const cellW = (w - gapX * (cols - 1)) / cols;
+          const cellH = (h - 8 - gapY * (rows - 1)) / rows;
+
+          for (let c = 0; c < cols; c++) {
+            const val = freqData[c] / 255;
+            const activeRows = Math.round(val * rows);
+            for (let r = 0; r < rows; r++) {
+              const x = c * (cellW + gapX);
+              const y = h - 4 - (r + 1) * cellH - r * gapY;
+              const isLit = r < activeRows;
+              if (isLit) {
+                if (r >= rows - 2) vizCtx.fillStyle = '#f43f5e';
+                else if (r >= rows - 5) vizCtx.fillStyle = accentSec;
+                else vizCtx.fillStyle = accent;
+              } else {
+                vizCtx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+              }
+              vizCtx.beginPath();
+              vizCtx.roundRect(x, y, cellW, cellH, 2);
+              vizCtx.fill();
+            }
+          }
+          break;
+        }
+
+        // 05. DAO ĐỘNG KẾ LASER (Dual Glow Oscilloscope + Grid)
+        case 4: {
+          // Lưới tọa độ kỹ thuật số
+          vizCtx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+          vizCtx.lineWidth = 1;
+          for (let gx = 0; gx < w; gx += 28) {
+            vizCtx.beginPath(); vizCtx.moveTo(gx, 0); vizCtx.lineTo(gx, h); vizCtx.stroke();
+          }
+          for (let gy = 0; gy < h; gy += 24) {
+            vizCtx.beginPath(); vizCtx.moveTo(0, gy); vizCtx.lineTo(w, gy); vizCtx.stroke();
+          }
+
+          const drawScope = (offsetX, offsetY, color, width, blur) => {
+            vizCtx.save();
+            vizCtx.strokeStyle = color;
+            vizCtx.lineWidth = width;
+            vizCtx.shadowColor = color;
+            vizCtx.shadowBlur = blur;
+            vizCtx.beginPath();
+            const slice = w / timeData.length;
+            for (let i = 0; i < timeData.length; i++) {
+              const v = (timeData[i] - 128) / 128.0;
+              const y = h / 2 + v * (h * 0.44) + offsetY;
+              const x = i * slice + offsetX;
+              if (i === 0) vizCtx.moveTo(x, y);
+              else vizCtx.lineTo(x, y);
+            }
+            vizCtx.stroke();
+            vizCtx.restore();
+          };
+
+          drawScope(-2, -1.5, 'rgba(56, 189, 248, 0.65)', 2, 8);
+          drawScope(2, 1.5, 'rgba(244, 63, 94, 0.65)', 2, 8);
+          drawScope(0, 0, '#ffffff', 2.2, 14);
+          break;
+        }
+
+        // 06. TINH VÂN HẠT VŨ TRỤ (Cosmic Bass Particles & Constellations)
+        case 5: {
+          const cx = w / 2;
+          const cy = h / 2;
+          const pts = vizPhysics.particles;
+
+          // Sóng xung kích trung tâm khi có Bass
+          vizCtx.beginPath();
+          vizCtx.arc(cx, cy, 12 + bass * 42, 0, Math.PI * 2);
+          vizCtx.strokeStyle = `rgba(${accentRgb}, ${0.15 + bass * 0.45})`;
+          vizCtx.lineWidth = 2;
+          vizCtx.stroke();
+
+          pts.forEach((p, idx) => {
+            const boost = 1 + bass * 4.5;
+            p.x = (p.x + p.vx * boost + 1) % 1;
+            p.y = (p.y + p.vy * boost + 1) % 1;
+            const px = p.x * w;
+            const py = p.y * h;
+            const r = p.size * (0.8 + (freqData[idx % 40] / 255) * 1.6);
+
+            // Vẽ đường nối chòm sao gần nhau
+            for (let j = idx + 1; j < pts.length; j++) {
+              const qx = pts[j].x * w;
+              const qy = pts[j].y * h;
+              const dist = Math.hypot(px - qx, py - qy);
+              if (dist < 62) {
+                vizCtx.strokeStyle = `rgba(${accentRgb}, ${(1 - dist / 62) * 0.35})`;
+                vizCtx.lineWidth = 1;
+                vizCtx.beginPath();
+                vizCtx.moveTo(px, py);
+                vizCtx.lineTo(qx, qy);
+                vizCtx.stroke();
+              }
+            }
+
+            vizCtx.fillStyle = idx % 3 === 0 ? '#ffffff' : accent;
+            vizCtx.beginPath();
+            vizCtx.arc(px, py, r, 0, Math.PI * 2);
+            vizCtx.fill();
+          });
+          break;
+        }
+
+        // 07. ĐỈNH NÚI SYNTHWAVE 3D (3D Perspective Terrain & Neon Sun)
+        case 6: {
+          const horizon = h * 0.36;
+          // Mặt trời hoàng hôn Retro
+          const sunGrad = vizCtx.createLinearGradient(0, horizon - 28, 0, horizon + 10);
+          sunGrad.addColorStop(0, accentSec);
+          sunGrad.addColorStop(1, '#f43f5e');
+          vizCtx.fillStyle = sunGrad;
+          vizCtx.beginPath();
+          vizCtx.arc(w / 2, horizon, 24 + bass * 6, Math.PI, 0);
+          vizCtx.fill();
+
+          // Các dãy núi tần số xếp lớp 3D
+          const rows = 5;
+          for (let r = 0; r < rows; r++) {
+            const t = r / (rows - 1);
+            const yBase = horizon + t * (h - horizon - 6);
+            vizCtx.beginPath();
+            vizCtx.moveTo(0, h);
+            const segs = 36;
+            for (let s = 0; s <= segs; s++) {
+              const ratio = s / segs;
+              const x = ratio * w;
+              const distFromCenter = Math.abs(ratio - 0.5) * 2;
+              const mountainFactor = 0.25 + distFromCenter * 0.95; // Thung lũng ở giữa, núi cao 2 bên
+              const fVal = freqData[(s + r * 5) % 48] / 255;
+              const peak = fVal * (18 + t * 28) * mountainFactor;
+              vizCtx.lineTo(x, yBase - peak);
+            }
+            vizCtx.lineTo(w, h);
+            vizCtx.closePath();
+            vizCtx.fillStyle = `rgba(10, 10, 16, ${0.55 + t * 0.35})`;
+            vizCtx.fill();
+            vizCtx.strokeStyle = r === rows - 1 ? accent : `rgba(${accentRgb}, ${0.3 + t * 0.6})`;
+            vizCtx.lineWidth = 1.5;
+            vizCtx.stroke();
+          }
+          break;
+        }
+
+        // 08. NHỊP ĐẬP LỎNG PLASMA (Organic Liquid Plasma Orb)
+        case 7: {
+          const cx = w / 2;
+          const cy = h / 2;
+          const baseR = Math.min(w, h) * 0.26;
+          const points = 64;
+
+          for (let layer = 2; layer >= 0; layer--) {
+            vizCtx.beginPath();
+            for (let i = 0; i <= points; i++) {
+              const a = (i / points) * Math.PI * 2;
+              const fIdx = (i + layer * 8) % 48;
+              const deform = (freqData[fIdx] / 255) * 18 + Math.sin(a * 4 + now * (2.5 + layer)) * 4;
+              const r = baseR + layer * 6 + deform;
+              const x = cx + Math.cos(a) * r;
+              const y = cy + Math.sin(a) * r;
+              if (i === 0) vizCtx.moveTo(x, y);
+              else vizCtx.lineTo(x, y);
+            }
+            vizCtx.closePath();
+            vizCtx.fillStyle = layer === 0
+              ? `rgba(${accentRgb}, 0.55)`
+              : `rgba(${accentRgb}, ${0.14 - layer * 0.04})`;
+            vizCtx.fill();
+            if (layer === 0) {
+              vizCtx.strokeStyle = '#ffffff';
+              vizCtx.lineWidth = 1.6;
+              vizCtx.stroke();
+            }
+          }
+          break;
+        }
+
+        // 09. CÁNH HOA SÓNG ÂM (Harmonic Lotus Mandala)
+        case 8: {
+          const cx = w / 2;
+          const cy = h / 2;
+          const petals = 12;
+          const maxR = Math.min(w, h) * 0.44;
+
+          for (let ring = 0; ring < 3; ring++) {
+            const rotOffset = now * (ring % 2 === 0 ? 0.5 : -0.4) + ring * 0.26;
+            const bandEnergy = ring === 0 ? bass : (ring === 1 ? mid : treble);
+            const rOuter = maxR * (0.55 + ring * 0.22) * (0.75 + bandEnergy * 0.45);
+
+            vizCtx.save();
+            vizCtx.translate(cx, cy);
+            vizCtx.rotate(rotOffset);
+            for (let p = 0; p < petals; p++) {
+              vizCtx.rotate((Math.PI * 2) / petals);
+              vizCtx.beginPath();
+              vizCtx.moveTo(0, 0);
+              vizCtx.quadraticCurveTo(rOuter * 0.35, -rOuter * 0.28, rOuter, 0);
+              vizCtx.quadraticCurveTo(rOuter * 0.35, rOuter * 0.28, 0, 0);
+              vizCtx.strokeStyle = ring === 0 ? '#ffffff' : (ring === 1 ? accent : accentSec);
+              vizCtx.lineWidth = 1.4;
+              vizCtx.stroke();
+              vizCtx.fillStyle = `rgba(${accentRgb}, 0.08)`;
+              vizCtx.fill();
+            }
+            vizCtx.restore();
+          }
+          break;
+        }
+
+        // 10. THANH PHỔ TỐI GIẢN (Floating Glass Capsules + Horizon Reflection)
+        case 9: {
+          const count = 32;
+          const gap = 6;
+          const capW = Math.max(4, (w - gap * (count - 1)) / count);
+          const horizon = h * 0.68;
+
+          // Đường chân trời mảnh
+          vizCtx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+          vizCtx.lineWidth = 1;
+          vizCtx.beginPath();
+          vizCtx.moveTo(0, horizon);
+          vizCtx.lineTo(w, horizon);
+          vizCtx.stroke();
+
+          for (let i = 0; i < count; i++) {
+            const target = (freqData[i] / 255) * (horizon - 14);
+            vizPhysics.smoothCaps[i] += (target - vizPhysics.smoothCaps[i]) * 0.25;
+            const valH = Math.max(6, vizPhysics.smoothCaps[i]);
+            const x = i * (capW + gap);
+
+            // Viên nang nổi phía trên
+            vizCtx.fillStyle = grad;
+            vizCtx.beginPath();
+            vizCtx.roundRect(x, horizon - valH - 4, capW, valH, 999);
+            vizCtx.fill();
+
+            // Bóng phản chiếu mờ phía dưới đường chân trời
+            vizCtx.save();
+            vizCtx.globalAlpha = 0.22;
+            vizCtx.fillStyle = accent;
+            vizCtx.beginPath();
+            vizCtx.roundRect(x, horizon + 4, capW, valH * 0.45, 999);
+            vizCtx.fill();
+            vizCtx.restore();
+          }
+          break;
+        }
+      }
+    }
+
+    // =========================================================================
+    // 11. EVENT LISTENERS
+    // =========================================================================
+    playPauseBtn.addEventListener('click', togglePlay);
+    document.getElementById('nextBtn').addEventListener('click', nextTrack);
+    document.getElementById('prevBtn').addEventListener('click', prevTrack);
+    document.getElementById('rewindBtn').addEventListener('click', () => {
+      mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 10);
+    });
+    document.getElementById('forwardBtn').addEventListener('click', () => {
+      mediaEl.currentTime = Math.min(mediaEl.duration || 0, mediaEl.currentTime + 10);
+    });
+
+    // Shuffle & Repeat
+    const shuffleBtn = document.getElementById('shuffleBtn');
+    shuffleBtn.addEventListener('click', () => {
+      state.shuffle = !state.shuffle;
+      shuffleBtn.classList.toggle('accent-text', state.shuffle);
+      shuffleBtn.classList.toggle('text-zinc-400', !state.shuffle);
+      showToast(state.shuffle ? 'Đã bật Trộn bài' : 'Đã tắt Trộn bài');
+    });
+
+    const repeatBtn = document.getElementById('repeatBtn');
+    const repeatOneBadge = document.getElementById('repeatOneBadge');
+    repeatBtn.addEventListener('click', () => {
+      const modes = ['off', 'all', 'one'];
+      state.repeat = modes[(modes.indexOf(state.repeat) + 1) % modes.length];
+      repeatBtn.classList.toggle('accent-text', state.repeat !== 'off');
+      repeatBtn.classList.toggle('text-zinc-400', state.repeat === 'off');
+      repeatOneBadge.classList.toggle('hidden', state.repeat !== 'one');
+      const labels = { off: 'Lặp lại: Tắt', all: 'Lặp lại: Toàn bộ danh sách', one: 'Lặp lại: 1 bài' };
+      repeatBtn.title = labels[state.repeat];
+      showToast(labels[state.repeat]);
+    });
+
+    // Media Element Events
+    mediaEl.addEventListener('timeupdate', () => {
+      const cur = mediaEl.currentTime || 0;
+      const dur = mediaEl.duration || 0;
+      const pct = dur ? (cur / dur) * 100 : 0;
+      seekFill.style.width = pct + '%';
+      seekThumb.style.left = pct + '%';
+      currentTimeEl.textContent = formatTime(cur);
+      durationEl.textContent = formatTime(dur);
+      syncLyrics(cur);
+    });
+
+    mediaEl.addEventListener('ended', () => {
+      if (state.repeat === 'one') {
+        mediaEl.currentTime = 0;
+        playMedia();
+      } else if (state.repeat === 'all' || state.currentIndex < state.playlist.length - 1 || state.shuffle) {
+        nextTrack();
+      } else {
+        setPlayingUI(false);
+      }
+    });
+
+    // Seek Bar Click & Hover Preview
+    function calcSeekRatio(e) {
+      const rect = seekBarContainer.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    }
+    seekBarContainer.addEventListener('click', (e) => {
+      if (!mediaEl.duration) return;
+      mediaEl.currentTime = calcSeekRatio(e) * mediaEl.duration;
+    });
+    seekBarContainer.addEventListener('mousemove', (e) => {
+      if (!mediaEl.duration) return;
+      const ratio = calcSeekRatio(e);
+      seekTooltip.textContent = formatTime(ratio * mediaEl.duration);
+      seekTooltip.style.left = (ratio * 100) + '%';
+      seekTooltip.classList.remove('hidden');
+    });
+    seekBarContainer.addEventListener('mouseleave', () => seekTooltip.classList.add('hidden'));
+
+    // Speed & Volume
+    document.getElementById('speedSelect').addEventListener('change', (e) => {
+      mediaEl.playbackRate = parseFloat(e.target.value);
+      showToast(`Tốc độ phát: ${e.target.value}x`);
+    });
+
+    function setVolume(v) {
+      v = Math.max(0, Math.min(1, v));
+      mediaEl.volume = v;
+      mediaEl.muted = v === 0;
+      volumeSlider.value = v;
+      volumePercent.textContent = Math.round(v * 100) + '%';
+      volHighIcon.classList.toggle('hidden', v === 0);
+      volMuteIcon.classList.toggle('hidden', v > 0);
+    }
+    volumeSlider.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      if (v > 0) state.lastVolume = v;
+      setVolume(v);
+    });
+    muteBtn.addEventListener('click', () => {
+      if (mediaEl.volume > 0 && !mediaEl.muted) {
+        state.lastVolume = mediaEl.volume;
+        setVolume(0);
+      } else {
+        setVolume(state.lastVolume || 0.8);
+      }
+    });
+
+    // Favorite Current Track
+    favCurrentBtn.addEventListener('click', () => {
+      const track = state.playlist[state.currentIndex];
+      if (!track) return;
+      track.favorite = !track.favorite;
+      updateFavoriteUI();
+      renderPlaylist();
+      showToast(track.favorite ? 'Đã thêm vào Yêu thích' : 'Đã bỏ Yêu thích');
+    });
+
+    // Sidebar Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach(b => {
+          b.classList.remove('bg-white/12', 'text-white', 'shadow');
+          b.classList.add('text-zinc-400');
+        });
+        btn.classList.add('bg-white/12', 'text-white', 'shadow');
+        btn.classList.remove('text-zinc-400');
+
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.add('hidden'));
+        document.getElementById(`tab-${target}`).classList.remove('hidden');
+      });
+    });
+
+    // Playlist Interactions (Click, Favorite, Delete)
+    playlistContainer.addEventListener('click', (e) => {
+      const favBtn = e.target.closest('[data-fav]');
+      if (favBtn) {
+        e.stopPropagation();
+        const idx = parseInt(favBtn.dataset.fav);
+        state.playlist[idx].favorite = !state.playlist[idx].favorite;
+        if (idx === state.currentIndex) updateFavoriteUI();
+        renderPlaylist();
+        return;
+      }
+      const delBtn = e.target.closest('[data-del]');
+      if (delBtn) {
+        e.stopPropagation();
+        const idx = parseInt(delBtn.dataset.del);
+        if (state.playlist.length <= 1) {
+          showToast('Cần giữ lại ít nhất 1 bản nhạc');
+          return;
+        }
+        state.playlist.splice(idx, 1);
+        if (idx === state.currentIndex) {
+          loadTrack(Math.min(idx, state.playlist.length - 1), state.isPlaying);
+        } else if (idx < state.currentIndex) {
+          state.currentIndex--;
+        }
+        renderPlaylist();
+        return;
+      }
+      const item = e.target.closest('.track-item');
+      if (item) {
+        loadTrack(parseInt(item.dataset.index), true);
+      }
+    });
+
+    // Click lyric line to seek
+    lyricsContainer.addEventListener('click', (e) => {
+      const line = e.target.closest('.lyric-line');
+      if (line && mediaEl.duration) {
+        mediaEl.currentTime = parseFloat(line.dataset.time);
+        if (mediaEl.paused) playMedia();
+      }
+    });
+
+    // Search & Filter
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      renderPlaylist();
+    });
+    const filterAllBtn = document.getElementById('filterAllBtn');
+    const filterFavBtn = document.getElementById('filterFavBtn');
+    filterAllBtn.addEventListener('click', () => {
+      state.filterFavOnly = false;
+      filterAllBtn.className = 'px-3 py-1 rounded-full text-[11px] font-medium bg-white/15 text-white transition';
+      filterFavBtn.className = 'px-3 py-1 rounded-full text-[11px] font-medium text-zinc-400 hover:text-white bg-white/5 transition';
+      renderPlaylist();
+    });
+    filterFavBtn.addEventListener('click', () => {
+      state.filterFavOnly = true;
+      filterFavBtn.className = 'px-3 py-1 rounded-full text-[11px] font-medium bg-white/15 text-white transition';
+      filterAllBtn.className = 'px-3 py-1 rounded-full text-[11px] font-medium text-zinc-400 hover:text-white bg-white/5 transition';
+      renderPlaylist();
+    });
+
+    // Upload & Drag-Drop
+    const fileInput = document.getElementById('fileInput');
+    document.getElementById('uploadBtn').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => {
+      handleFiles(e.target.files);
+      fileInput.value = '';
+    });
+
+    const dropOverlay = document.getElementById('dropOverlay');
+    let dragCounter = 0;
+    window.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragCounter++;
+      dropOverlay.classList.remove('opacity-0');
+    });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('dragleave', () => {
+      dragCounter--;
+      if (dragCounter <= 0) {
+        dragCounter = 0;
+        dropOverlay.classList.add('opacity-0');
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragCounter = 0;
+      dropOverlay.classList.add('opacity-0');
+      if (e.dataTransfer && e.dataTransfer.files) {
+        handleFiles(e.dataTransfer.files);
+      }
+    });
+
+    // Visualizer 10-Mode Selector & Fast Prev/Next Buttons
+    const vizSelect = document.getElementById('vizSelect');
+    if (vizSelect) {
+      vizSelect.addEventListener('change', (e) => {
+        setVisualizerMode(parseInt(e.target.value, 10), true);
+      });
+    }
+    const vizPrevBtn = document.getElementById('vizPrevBtn');
+    if (vizPrevBtn) {
+      vizPrevBtn.addEventListener('click', () => {
+        setVisualizerMode(state.vizIndex - 1, true);
+      });
+    }
+    const vizNextBtn = document.getElementById('vizNextBtn');
+    if (vizNextBtn) {
+      vizNextBtn.addEventListener('click', () => {
+        setVisualizerMode(state.vizIndex + 1, true);
+      });
+    }
+
+    // Equalizer Controls
+    function applyEqValues(values) {
+      state.eqGains = [...values];
+      values.forEach((val, idx) => {
+        const slider = document.querySelector(`.eq-vertical[data-band="${idx}"]`);
+        const label = document.getElementById(`eqVal${idx}`);
+        if (slider) slider.value = val;
+        if (label) label.textContent = `${val > 0 ? '+' : ''}${val} dB`;
+        if (eqFilters[idx]) eqFilters[idx].gain.value = val;
+      });
+    }
+
+    document.querySelectorAll('.eq-vertical').forEach(slider => {
+      slider.addEventListener('input', (e) => {
+        const band = parseInt(e.target.dataset.band);
+        const val = parseFloat(e.target.value);
+        state.eqGains[band] = val;
+        document.getElementById(`eqVal${band}`).textContent = `${val > 0 ? '+' : ''}${val} dB`;
+        if (eqFilters[band]) eqFilters[band].gain.value = val;
+      });
+    });
+
+    document.querySelectorAll('.eq-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.preset;
+        applyEqValues(EQ_PRESETS[preset]);
+        document.querySelectorAll('.eq-preset-btn').forEach(b => {
+          b.classList.remove('accent-border', 'text-white');
+          b.classList.add('text-zinc-300');
+        });
+        btn.classList.add('accent-border', 'text-white');
+        btn.classList.remove('text-zinc-300');
+        showToast(`Equalizer: ${btn.textContent}`);
+      });
+    });
+
+    document.getElementById('resetEqBtn').addEventListener('click', () => {
+      applyEqValues(EQ_PRESETS.flat);
+      showToast('Đã đặt lại Equalizer về mặc định');
+    });
+
+    // Sleep Timer
+    const sleepModal = document.getElementById('sleepModal');
+    const sleepTimerLabel = document.getElementById('sleepTimerLabel');
+    document.getElementById('sleepTimerBtn').addEventListener('click', () => sleepModal.classList.remove('hidden'));
+    document.getElementById('closeSleepModal').addEventListener('click', () => sleepModal.classList.add('hidden'));
+    sleepModal.addEventListener('click', (e) => { if (e.target === sleepModal) sleepModal.classList.add('hidden'); });
+
+    document.querySelectorAll('.sleep-opt').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mins = parseInt(btn.dataset.min);
+        clearInterval(state.sleepInterval);
+        if (mins === 0) {
+          state.sleepRemainingSec = 0;
+          sleepTimerLabel.textContent = 'Hẹn giờ';
+          showToast('Đã tắt hẹn giờ');
+        } else {
+          state.sleepRemainingSec = mins * 60;
+          sleepTimerLabel.textContent = formatTime(state.sleepRemainingSec);
+          showToast(`Hẹn giờ tắt nhạc sau ${mins} phút`);
+          state.sleepInterval = setInterval(() => {
+            state.sleepRemainingSec--;
+            sleepTimerLabel.textContent = formatTime(state.sleepRemainingSec);
+            if (state.sleepRemainingSec <= 0) {
+              clearInterval(state.sleepInterval);
+              pauseMedia();
+              sleepTimerLabel.textContent = 'Hẹn giờ';
+              showToast('Hết giờ hẹn — Đã tạm dừng phát nhạc');
+            }
+          }, 1000);
+        }
+        sleepModal.classList.add('hidden');
+      });
+    });
+
+    // Shortcuts Modal
+    const shortcutsModal = document.getElementById('shortcutsModal');
+    document.getElementById('shortcutsBtn').addEventListener('click', () => shortcutsModal.classList.remove('hidden'));
+    document.getElementById('closeShortcutsModal').addEventListener('click', () => shortcutsModal.classList.add('hidden'));
+    shortcutsModal.addEventListener('click', (e) => { if (e.target === shortcutsModal) shortcutsModal.classList.add('hidden'); });
+
+    // Zen Mode & Fullscreen
+    function toggleZenMode() {
+      document.body.classList.toggle('zen-mode');
+      const isZen = document.body.classList.contains('zen-mode');
+      showToast(isZen ? 'Đã bật Chế độ Tập trung' : 'Đã thoát Chế độ Tập trung');
+      setTimeout(resizeVisualizer, 50);
+    }
+    document.getElementById('zenModeBtn').addEventListener('click', toggleZenMode);
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+    document.getElementById('fullscreenBtn').addEventListener('click', toggleFullscreen);
+
+    // Keyboard Shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+      if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+      else if (e.code === 'ArrowRight') { e.preventDefault(); mediaEl.currentTime = Math.min(mediaEl.duration || 0, mediaEl.currentTime + 5); }
+      else if (e.code === 'ArrowLeft') { e.preventDefault(); mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 5); }
+      else if (e.code === 'ArrowUp') { e.preventDefault(); setVolume(mediaEl.volume + 0.05); }
+      else if (e.code === 'ArrowDown') { e.preventDefault(); setVolume(mediaEl.volume - 0.05); }
+      else if (e.key.toLowerCase() === 'm') { muteBtn.click(); }
+      else if (e.key === '[') { setVisualizerMode(state.vizIndex - 1, true); }
+      else if (e.key === ']') { setVisualizerMode(state.vizIndex + 1, true); }
+      else if (e.key.toLowerCase() === 'z') { toggleZenMode(); }
+      else if (e.key.toLowerCase() === 'f') { toggleFullscreen(); }
+    });
+
+    // =========================================================================
+    // 12. INITIALIZATION
+    // =========================================================================
+    window.addEventListener('resize', resizeVisualizer);
+    window.addEventListener('load', () => {
+      resizeVisualizer();
+      drawVisualizer();
+      loadTrack(0, false);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "domain": "media_player_cloud",
+  "name": "Media Player Cloud",
+  "version": "0.10.0",
+  "codeowners": [
+    "@khaisilk1910"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "lovelace",
+    "websocket_api",
+    "media_player"
+  ],
+  "documentation": "https://github.com/khaisilk1910/media_player_cloud",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "requirements": [],
+  "issue_tracker": "https://github.com/khaisilk1910/media_player_cloud/issues"
+}
