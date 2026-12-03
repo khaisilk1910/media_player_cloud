@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlparse, urlencode
 from uuid import uuid4
 
+from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval, async_track_state_change_event
@@ -27,12 +28,59 @@ from .local_sources import (LOCAL_KINDS, configured_media_roots, scan_local_sour
 
 _LOGGER = logging.getLogger(__name__)
 
+# One canonical preset table for the Home Assistant state and all AURA cards.
+# Keep the values in sync with AURA_PRESETS in frontend/aura-player-card.js.
+AUDIO_PRESETS = {
+    "flat": [0, 0, 0, 0, 0], "bass": [7, 4, 0, -1, 1],
+    "vocal": [-2, 1, 5, 4, 1], "warm": [3, 2, -1, -4, -6],
+    "cinema": [6, 3, -2, 3, 5], "rock": [4, 1, -2, 2, 4],
+    "jazz": [2, 1, 0, 2, 3],
+}
+
+
+def default_audio_settings():
+    """Use independent values; no mutable default data escapes across entries."""
+    return {"preset": "flat", "gains": [0, 0, 0, 0, 0],
+            "preamp": 0.0, "balance": 0.0, "compression": False, "speed": 1.0}
+
+
+def validate_audio_settings(value):
+    """Validate remote input and stored state before applying it in a browser."""
+    if not isinstance(value, dict):
+        raise SourceError("INVALID_AUDIO_SETTINGS", "Cấu hình âm thanh không hợp lệ.")
+    settings = default_audio_settings()
+    preset = value.get("preset", settings["preset"])
+    if preset not in (*AUDIO_PRESETS, "custom"):
+        raise SourceError("INVALID_EQ_PRESET", "EQ preset không hợp lệ.")
+    gains = value.get("gains", settings["gains"])
+    if not isinstance(gains, (list, tuple)) or len(gains) != 5 or any(
+            isinstance(x, bool) or not isinstance(x, (int, float))
+            or not math.isfinite(x) or not -12 <= x <= 12 for x in gains):
+        raise SourceError("INVALID_EQ_GAINS", "EQ phải có 5 mức từ -12 đến +12 dB.")
+    # A named preset always means its canonical EQ curve; edited curves are custom.
+    if preset != "custom" and list(gains) != AUDIO_PRESETS[preset]:
+        preset = "custom"
+    settings["preset"] = preset
+    settings["gains"] = [float(x) for x in gains]
+    for name, low, high in (("preamp", -12, 6), ("balance", -100, 100), ("speed", .5, 2)):
+        v = value.get(name, settings[name])
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not low <= v <= high:
+            raise SourceError("INVALID_AUDIO_SETTINGS", f"{name} phải nằm trong khoảng {low} đến {high}.")
+        settings[name] = float(v)
+    if type(value.get("compression", False)) is not bool:
+        raise SourceError("INVALID_AUDIO_SETTINGS", "Compressor phải là bật hoặc tắt.")
+    settings["compression"] = value.get("compression", False)
+    return settings
+
+
 
 class CloudManager:
     def __init__(self, hass, entry):
         self.hass = hass
         self.entry = entry
         self.store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        # Tiny sound-profile file: tweaking EQ never rewrites the entire music catalogue.
+        self.audio_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.audio")
         self.sources: dict[str, dict] = {}
         self.tracks: dict[str, dict] = {}
         self.selected_output = ""  # Backwards-compatible primary speaker.
@@ -40,6 +88,7 @@ class CloudManager:
         self.grouped = False
         self.browser_volume = 0.85
         self.browser_muted = False
+        self.audio_settings = default_audio_settings()
         self.playback_mode = "browser"
         self.position = 0.0
         self.position_updated_at = time.time()
@@ -49,8 +98,17 @@ class CloudManager:
         self.catalog_revision = 0
         self.last_playback_error = ""
         self._play_lock = asyncio.Lock()
+        # A single short-lived speaker reservation; never restored on HA restart.
+        # Waiting is event driven and does not block Home Assistant startup.
+        self._pending_play = None
+        self._pending_worker_task = None
+        self._pending_wakeup = asyncio.Event()
+        self._owned_outputs = {}  # entity_id -> track_id last launched by AURA
         self._queue_lock = asyncio.Lock()
         self._unsub_speaker_states = None
+        self._unsub_stop_services = None
+        self._external_stop_generation = -1
+        self._external_stop_until = 0.0
         self._speaker_notification_handle = None
         self.current_track_id = ""
         self.last_played_track_id = ""
@@ -87,8 +145,12 @@ class CloudManager:
         return dict(self.entry.data) | dict(self.entry.options)
 
     async def async_start(self):
-        saved = await self.store.async_load() or {}
+        # Local JSON reads run concurrently; no cloud/NAS API call during startup.
+        saved, saved_audio = await asyncio.gather(self.store.async_load(), self._load_audio_preferences())
+        saved = saved or {}
+        saved_audio = saved_audio or {}
         await self.artwork.async_start()
+
         self.sources = {x["id"]: x for x in saved.get("sources", []) if isinstance(x, dict) and "id" in x}
         self.tracks = {x["id"]: x for x in saved.get("tracks", []) if isinstance(x, dict) and "id" in x}
         self.secret = saved.get("secret") or self.secret
@@ -103,6 +165,12 @@ class CloudManager:
         self.grouped = bool(saved.get("grouped", False) and len(self.selected_outputs) > 1)
         self.browser_volume = min(1.0, max(0.0, float(saved.get("browser_volume", 0.85))))
         self.browser_muted = bool(saved.get("browser_muted", False))
+        try:
+            self.audio_settings = validate_audio_settings(
+                saved_audio.get("audio_settings", saved.get("audio_settings", default_audio_settings())))
+        except SourceError as err:
+            _LOGGER.warning("Invalid saved AURA sound settings; using defaults: %s", err.code)
+            self.audio_settings = default_audio_settings()
         self.current_track_id = saved.get("current_track_id", "")
         self.last_played_track_id = saved.get("last_played_track_id", self.current_track_id)
         queue = saved.get("queue", [])
@@ -117,11 +185,23 @@ class CloudManager:
         self.stopped = True
         self._unsub_speaker_states = async_track_state_change_event(
             self.hass, self.settings.get("speakers", []), self._speaker_state_changed)
+        # Event-only: no cloud calls, polling, or startup delay. Catch Stop issued
+        # by HA more-info dialogs, automations and other integrations.
+        self._unsub_stop_services = self.hass.bus.async_listen(
+            EVENT_CALL_SERVICE, self._speaker_service_called)
 
         self._unsub_tick = async_track_time_interval(self.hass, self._on_tick, SYNC_TICK)
         # Cached library is usable immediately; no cloud API calls block HA startup.
         self._spawn(self._initial_sync(), "media_player_cloud_initial_sync")
         _LOGGER.info("Media Player Cloud ready from cache: %d sources, %d tracks", len(self.sources), len(self.tracks))
+
+    async def _load_audio_preferences(self):
+        try:
+            return await self.audio_store.async_load() or {}
+        except Exception:
+            # Damaged optional settings must never prevent Home Assistant startup.
+            _LOGGER.exception("Unable to read AURA sound preferences; using cached defaults")
+            return {}
 
     async def _initial_sync(self):
         await asyncio.sleep(25)
@@ -144,10 +224,13 @@ class CloudManager:
 
     async def async_stop(self):
         self._stopping = True
+        self._cancel_pending_play(notify=False)
         if self._unsub_tick:
             self._unsub_tick()
         if self._unsub_speaker_states:
             self._unsub_speaker_states()
+        if self._unsub_stop_services:
+            self._unsub_stop_services()
         if self._speaker_notification_handle:
             self._speaker_notification_handle.cancel()
             self._speaker_notification_handle = None
@@ -157,7 +240,11 @@ class CloudManager:
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
-        await self.store.async_save(self._snapshot())
+        await asyncio.gather(self.store.async_save(self._snapshot()),
+                             self.audio_store.async_save(self._audio_snapshot()))
+
+    def _audio_snapshot(self):
+        return {"audio_settings": dict(self.audio_settings, gains=list(self.audio_settings["gains"]))}
 
     def _snapshot(self):
         return {"sources": list(self.sources.values()), "tracks": list(self.tracks.values()),
@@ -167,7 +254,8 @@ class CloudManager:
                 "queue": self.queue if len(self.queue) <= 500 else [],
                 "selected_outputs": self.selected_outputs, "grouped": self.grouped,
                 "position": self.position, "shuffle": self.shuffle, "repeat": self.repeat,
-                "browser_volume": self.browser_volume, "browser_muted": self.browser_muted}
+                "browser_volume": self.browser_volume, "browser_muted": self.browser_muted,
+                "audio_settings": dict(self.audio_settings, gains=list(self.audio_settings["gains"]))}
 
     def save(self):
         self.store.async_delay_save(self._snapshot, 3)
@@ -187,55 +275,148 @@ class CloudManager:
                 _LOGGER.exception("Error in Media Player Cloud update listener")
 
     @callback
+    def _speaker_service_called(self, event):
+        """Remember an explicit HA Stop sent to any of our selected outputs.
+
+        The subsequent state_changed event alone cannot distinguish Stop from
+        normal end-of-track; both normally report idle. Listen to one cheap HA
+        event instead of polling. For commands sent outside HA (remote buttons),
+        the near-end position check below is the conservative fallback.
+        """
+        if (self._stopping or self.stopped or self.playback_mode != "speakers"
+                or event.data.get("domain") != "media_player"
+                or event.data.get("service") != "media_stop"):
+            return
+        data = event.data.get("service_data") or {}
+        target = event.data.get("target") or data.get("target") or {}
+        raw = data.get("entity_id") or target.get("entity_id")
+        entities = {raw} if isinstance(raw, str) else set(raw or []) if isinstance(raw, (list, tuple, set)) else set()
+        if not entities.intersection(self.selected_outputs):
+            return
+        self._external_stop_generation = self._transport_generation
+        self._external_stop_until = time.monotonic() + 8.0
+        _LOGGER.debug("AURA external media_stop command observed for %s", sorted(entities.intersection(self.selected_outputs)))
+        # Some devices already reported idle before the call_service event is
+        # delivered; reconcile in that case too.
+        if not self._play_lock.locked() and not self._any_active_speakers():
+            self._mark_speaker_stopped("explicit HA media_stop")
+
+    def _any_active_speakers(self):
+        """Pause and buffering are live sessions, not the same as Stop."""
+        return any(
+            (state := self.hass.states.get(entity_id)) is not None
+            and state.state in ("playing", "paused", "buffering")
+            for entity_id in self.selected_outputs
+        )
+
+    def _external_stop_pending(self):
+        return (self._external_stop_generation == self._transport_generation
+                and time.monotonic() < self._external_stop_until)
+
+    @staticmethod
+    def _speaker_at_track_end(old_state, new_state):
+        """Return True only when a speaker reported a known, near-complete track.
+
+        An idle/off transition with no trustworthy duration/position is *not*
+        evidence that playback completed; treating it as such was the source
+        of unexpected auto-replays after pressing Stop in Home Assistant.
+        """
+        old_attrs = old_state.attributes if old_state is not None else {}
+        new_attrs = new_state.attributes if new_state is not None else {}
+        duration = new_attrs.get("media_duration") or old_attrs.get("media_duration")
+        if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                or not math.isfinite(duration) or duration <= 0):
+            return False
+        positions = []
+        for attrs in (old_attrs, new_attrs):
+            pos = attrs.get("media_position")
+            if (isinstance(pos, bool) or not isinstance(pos, (int, float))
+                    or not math.isfinite(pos) or pos < 0):
+                continue
+            positions.append(float(pos))
+        if not positions:
+            return False
+        # Real devices may be a few seconds short due to buffering and delayed
+        # state updates. Never infer completion just from the idle state.
+        tolerance = min(5.0, max(2.0, duration * 0.015))
+        return max(positions) >= duration - tolerance
+
+    def _mark_speaker_stopped(self, reason):
+        if self.stopped:
+            return
+        _LOGGER.info("AURA speaker playback stopped externally (%s); track=%s", reason, self.current_track_id)
+        # A new transport generation invalidates any pending end-of-track task.
+        self._set_state(playing=False, position=0, stopped=True)
+        if self._speaker_end_task and not self._speaker_end_task.done():
+            self._speaker_end_task.cancel()
+
+    @callback
     def _speaker_state_changed(self, event):
-        """Propagate external device play/pause/stop and volume changes to all cards."""
+        """Synchronize external speaker controls without interpreting Stop as EOF."""
         entity_id = event.data.get("entity_id")
+        # All configured outputs can be queued even before AURA selects them.
+        if self._pending_play and entity_id in self._pending_play["outputs"]:
+            self._pending_wakeup.set()
         if entity_id not in self.selected_outputs or not self.current_track_id:
             return
         new_state = event.data.get("new_state")
         if new_state is None:
             return
         previous = event.data.get("old_state")
-        # Cast/DLNA sends media-player states, not HTMLMediaElement.ended.
-        natural_end = (self.playback_mode == "speakers"
-            and entity_id == self.selected_output and previous is not None
-            and previous.state == "playing" and new_state.state in ("idle", "off")
-            and self.playing and not self.stopped and not self._play_lock.locked())
-        if natural_end and (self._speaker_end_task is None or self._speaker_end_task.done()):
-            self._speaker_end_task = self._spawn(
-                self._confirm_speaker_end(entity_id, self.current_track_id, self._transport_generation),
-                "media_player_cloud_speaker_end")
+        media_id = str(new_state.attributes.get("media_content_id") or "")
+        if new_state.state in ("idle", "off", "unavailable", "unknown") or (
+            media_id and not self._media_id_is_ours(media_id)
+        ):
+            self._owned_outputs.pop(entity_id, None)
         states = [self.hass.states.get(x) for x in self.selected_outputs]
         playing = any(s is not None and s.state == "playing" for s in states)
-        known = any(s is not None and s.state in ("playing", "paused", "idle", "off") for s in states)
-        if known:
-            if self.playing != playing:
-                if not playing:
-                    self.position = self._current_position()
-                self.playing = playing
-                self.position_updated_at = time.time()
-        # Speaker attributes can update very frequently. Coalesce them without
-        # delaying command-driven updates, which call notify() immediately.
+        known = any(s is not None and s.state in ("playing", "paused", "buffering", "idle", "off") for s in states)
+
+        # Ignore transient media-player state updates while AURA is replacing a
+        # track; _set_state() will publish the new session after play_media.
+        if (self.playback_mode == "speakers" and not self._play_lock.locked()
+                and not self.stopped and not self._any_active_speakers()
+                and new_state.state in ("idle", "off")):
+            natural_end = (previous is not None and previous.state in ("playing", "buffering")
+                           and not self._external_stop_pending()
+                           and self._speaker_at_track_end(previous, new_state))
+            if natural_end:
+                if self._speaker_end_task is None or self._speaker_end_task.done():
+                    self._speaker_end_task = self._spawn(
+                        self._confirm_speaker_end(entity_id, self.current_track_id,
+                                                  self._transport_generation),
+                        "media_player_cloud_speaker_end")
+            else:
+                self._mark_speaker_stopped("speaker became idle/off before end of track")
+
+        if known and self.playing != playing:
+            if not playing and not self.stopped:
+                self.position = self._current_position()
+            self.playing = playing
+            self.position_updated_at = time.time()
         if self._speaker_notification_handle is None and not self._stopping:
-            self._speaker_notification_handle = self.hass.loop.call_later(0.25, self._flush_speaker_notification)
+            self._speaker_notification_handle = self.hass.loop.call_later(
+                0.25, self._flush_speaker_notification)
 
     async def _confirm_speaker_end(self, entity_id, track_id, generation):
-        """Avoid mistaking buffering or a deliberate stop for natural completion."""
-        await asyncio.sleep(1.1)
-        if (self._stopping or self.stopped or self._transport_generation != generation
-                or self.current_track_id != track_id or self.playback_mode != "speakers"
-                or self.selected_output != entity_id):
-            return
-        state = self.hass.states.get(entity_id)
-        if state is None or state.state not in ("idle", "off"):
-            return
-        # The receiver went idle before we confirmed the end, so restore the
-        # transient playing flag solely for the idempotent ended handler.
-        self.playing = True
+        """Advance *only* a confirmed natural finish, never a remote Stop."""
         try:
+            await asyncio.sleep(1.1)
+            if (self._stopping or self.stopped or self._transport_generation != generation
+                    or self.current_track_id != track_id or self.playback_mode != "speakers"
+                    or entity_id not in self.selected_outputs or self._external_stop_pending()
+                    or self._any_active_speakers()):
+                return
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state not in ("idle", "off"):
+                return
+            # Set the transient playing flag only for a confirmed natural end.
+            self.playing = True
             await self.control("ended", expected_track_id=track_id)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            _LOGGER.exception("Unable to advance completed track %s", track_id)
+            _LOGGER.exception("Unable to advance naturally completed track %s", track_id)
             self._set_state(playing=False, position=0, stopped=True)
 
     @callback
@@ -245,6 +426,10 @@ class CloudManager:
             self.notify()
 
     def _current_position(self):
+        # An external Stop can leave old media_position attributes on a Cast/DLNA
+        # entity. Do not resurrect a stale progress bar after resetting to zero.
+        if self.stopped:
+            return max(0.0, self.position)
         if self.playback_mode == "speakers" and self.selected_output:
             state = self.hass.states.get(self.selected_output)
             if state:
@@ -558,66 +743,226 @@ class CloudManager:
         successes = [x for x, result in zip(outputs, results) if not result]
         return successes, failures
 
+    def _media_id_is_ours(self, media_id: str) -> bool:
+        """Recognize our signed stream without storing an expiring URL."""
+        return f"{HTTP_BASE}/stream/{self.entry.entry_id}/" in media_id
+
+    def _speaker_busy_reason(self, entity_id):
+        """Busy means another media session owns the speaker, not simply 'on'.
+
+        HA doesn't expose an ownership flag. Prefer media_content_id, and only
+        fall back to the AURA ownership marker when a device omits that field.
+        """
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in ("unknown", "unavailable"):
+            return "Không kết nối / chưa có trạng thái"
+        if state.state not in ("playing", "paused", "buffering"):
+            return ""
+        media_id = str(state.attributes.get("media_content_id") or "")
+        if media_id:
+            return "" if self._media_id_is_ours(media_id) else "Loa đang phát nguồn khác"
+        if (not self.stopped and self.playback_mode == "speakers"
+                and entity_id in self.selected_outputs
+                and self._owned_outputs.get(entity_id) == self.current_track_id):
+            return ""
+        return "Loa đang được sử dụng (không có media_content_id)"
+
+    def _cancel_pending_play(self, *, notify=True):
+        pending = self._pending_play
+        self._pending_play = None
+        if self._pending_worker_task and not self._pending_worker_task.done():
+            if self._pending_worker_task is not asyncio.current_task():
+                self._pending_worker_task.cancel()
+        self._pending_wakeup.set()
+        if pending and notify:
+            self.notify()
+        return bool(pending)
+
+    def cancel_pending_play(self):
+        """Cancel a queued request only; don't stop a speaker already playing."""
+        return {"cancelled": self._cancel_pending_play()}
+
+    async def _play_now(self, track_id, targets, queue, grouped):
+        """Run under _play_lock; only outputs confirmed free or owned by AURA."""
+        track = self.tracks[track_id]
+        old_outputs = list(self.selected_outputs) if self.playback_mode == "speakers" else []
+        old_grouped = self.grouped
+        if targets:
+            url = self.accessible_base_url() + self.signed_path(track_id)
+            mime = track.get("mime") or "audio/mpeg"
+            if old_grouped and (not grouped or old_outputs != targets):
+                if old_outputs and not self._speaker_busy_reason(old_outputs[0]):
+                    await self._call_outputs("media_stop", old_outputs[:1])
+                _ok, unjoin_errors = await self._call_outputs("unjoin", old_outputs[1:])
+                if unjoin_errors:
+                    raise SourceError("GROUP_UNJOIN_FAILED", "Không tách được nhóm loa cũ: " + "; ".join(unjoin_errors))
+                old_outputs = []
+            if grouped:
+                leader = targets[0]
+                try:
+                    await self.hass.services.async_call(
+                        "media_player", "join", {"entity_id": leader, "group_members": targets[1:]},
+                        blocking=True)
+                except Exception as ex:
+                    raise SourceError("GROUPING_FAILED", f"Không ghép được nhóm multiroom từ {leader}: {type(ex).__name__}.") from ex
+                successful, failed = await self._call_outputs("play_media", [leader],
+                    {"media_content_id": url, "media_content_type": mime})
+                if successful:
+                    successful = list(targets)
+            else:
+                successful, failed = await self._call_outputs("play_media", targets,
+                    {"media_content_id": url, "media_content_type": mime})
+            if not successful:
+                raise SourceError("SPEAKER_PLAY_FAILED", "Không loa nào phát được. " + "; ".join(failed))
+            removed = [x for x in old_outputs if x not in successful
+                       and self._owned_outputs.get(x) == self.current_track_id
+                       and not self._speaker_busy_reason(x)]
+            if removed:
+                await self._call_outputs("media_stop", removed)
+            for x in successful:
+                self._owned_outputs[x] = track_id
+            for x in removed:
+                self._owned_outputs.pop(x, None)
+            self.last_playback_error = "; ".join(failed)
+            self.queue = [x for x in (queue or []) if x in self.tracks] or self.ordered_queue()
+            self._set_state(track_id=track_id, outputs=successful, grouped=grouped,
+                            playing=True, position=0, stopped=False)
+            return {"outputs": successful, "failures": failed, "grouped": grouped}
+        if old_outputs:
+            owned = [x for x in (old_outputs[:1] if old_grouped else old_outputs)
+                     if self._owned_outputs.get(x) == self.current_track_id
+                     and not self._speaker_busy_reason(x)]
+            if owned:
+                await self._call_outputs("media_stop", owned)
+            if old_grouped:
+                _ok, errors = await self._call_outputs("unjoin", old_outputs[1:])
+                if errors:
+                    raise SourceError("GROUP_UNJOIN_FAILED", "Không tách được nhóm loa cũ: " + "; ".join(errors))
+            for x in old_outputs:
+                self._owned_outputs.pop(x, None)
+        self.last_playback_error = ""
+        self.queue = [x for x in (queue or []) if x in self.tracks] or self.ordered_queue()
+        self._set_state(track_id=track_id, outputs=[], grouped=False,
+                        playing=True, position=0, stopped=False)
+        return {"outputs": [], "failures": [], "grouped": False}
+
     async def play(self, track_id, output="", queue=None, outputs=None, grouped=False):
-        track = self.tracks.get(track_id)
-        if not track:
+        if track_id not in self.tracks:
             raise SourceError("TRACK_NOT_FOUND", "Bài nhạc không còn trong thư viện.")
         if outputs is None and output:
             outputs = [output]
         targets = self._validate_outputs(outputs)
         grouped = bool(grouped and len(targets) > 1)
         async with self._play_lock:
-            old_outputs = list(self.selected_outputs) if self.playback_mode == "speakers" else []
-            old_grouped = self.grouped
-            if targets:
-                url = self.accessible_base_url() + self.signed_path(track_id)
-                mime = track.get("mime") or "audio/mpeg"
-                # Stopping a former group before regrouping prevents stale audio on members.
-                if old_grouped and (not grouped or old_outputs != targets):
-                    await self._call_outputs("media_stop", old_outputs[:1])
-                    _ok, unjoin_errors = await self._call_outputs("unjoin", old_outputs[1:])
-                    if unjoin_errors:
-                        raise SourceError("GROUP_UNJOIN_FAILED", "Không tách được nhóm loa cũ: " + "; ".join(unjoin_errors))
-                    old_outputs = []
-                if grouped:
-                    leader = targets[0]
-                    try:
-                        await self.hass.services.async_call(
-                            "media_player", "join", {"entity_id": leader, "group_members": targets[1:]},
-                            blocking=True)
-                    except Exception as ex:
-                        raise SourceError("GROUPING_FAILED", f"Không ghép được nhóm multiroom từ {leader}: {type(ex).__name__}. Hãy bỏ tùy chọn Đồng bộ nhóm hoặc chọn loa cùng hệ sinh thái.") from ex
-                    successful, failed = await self._call_outputs("play_media", [leader],
-                        {"media_content_id": url, "media_content_type": mime})
-                    if successful:
-                        successful = targets
-                else:
-                    successful, failed = await self._call_outputs("play_media", targets,
-                        {"media_content_id": url, "media_content_type": mime})
-                if not successful:
-                    raise SourceError("SPEAKER_PLAY_FAILED", "Không loa nào phát được. " + "; ".join(failed) + ". Kiểm tra URL mạng, codec và quyền truy cập.")
-                removed = [x for x in old_outputs if x not in successful]
-                if removed:
-                    await self._call_outputs("media_stop", removed)
-                self.last_playback_error = "; ".join(failed)
-                self.queue = [x for x in (queue or []) if x in self.tracks] or self.ordered_queue()
-                self._set_state(track_id=track_id, outputs=successful, grouped=grouped,
-                                playing=True, position=0, stopped=False)
-                return {"outputs": successful, "failures": failed, "grouped": grouped}
-            # Browser mode: no external speaker should continue the previous session.
-            if old_outputs:
-                await self._call_outputs("media_stop", old_outputs[:1] if old_grouped else old_outputs)
-                if old_grouped:
-                    _ok, unjoin_errors = await self._call_outputs("unjoin", old_outputs[1:])
-                    if unjoin_errors:
-                        raise SourceError("GROUP_UNJOIN_FAILED", "Không tách được nhóm loa cũ: " + "; ".join(unjoin_errors))
-            self.last_playback_error = ""
-            self.queue = [x for x in (queue or []) if x in self.tracks] or self.ordered_queue()
-            self._set_state(track_id=track_id, outputs=[], grouped=False,
-                            playing=True, position=0, stopped=False)
-            return {"outputs": [], "failures": [], "grouped": False}
+            self._cancel_pending_play(notify=False)  # New explicit Play replaces old reservation.
+            busy = {x: reason for x in targets if (reason := self._speaker_busy_reason(x))}
+            if not busy:
+                return await self._play_now(track_id, targets, queue, grouped)
+            # Non-grouped speakers play independently; never take over busy speakers.
+            # A native group has to become entirely available before we join it.
+            ready = [] if grouped else [x for x in targets if x not in busy]
+            pending_outputs = list(targets) if grouped else list(busy)
+            if ready:
+                result = await self._play_now(track_id, ready, queue, False)
+            else:
+                result = {"outputs": [], "failures": [], "grouped": False}
+            now = time.time()
+            self._pending_play = {"token": uuid4().hex, "track_id": track_id,
+                "outputs": pending_outputs, "grouped": grouped,
+                "queue": [x for x in (queue or []) if x in self.tracks] or self.ordered_queue(),
+                "deadline": time.monotonic() + 600, "expires_at": now + 600}
+            self._pending_worker_task = self._spawn(self._run_pending_play(self._pending_play),
+                                                    "media_player_cloud_pending_speakers")
+            result.update({"queued": pending_outputs, "busy_reasons": busy, "expires_at": now + 600})
+            _LOGGER.info("AURA waiting for speakers %s (max 10 min), track=%s",
+                         pending_outputs, track_id)
+            self.notify()
+            return result
+
+    async def _run_pending_play(self, request):
+        """Wake on state_changed, with a bounded periodic fallback. No HA startup I/O."""
+        try:
+            while self._pending_play is request and not self._stopping:
+                # Clear before evaluating availability: HA state events arriving
+                # during async service calls must not be lost.
+                self._pending_wakeup.clear()
+                async with self._play_lock:
+                    if self._pending_play is not request:
+                        return
+                    remaining = request["deadline"] - time.monotonic()
+                    if remaining <= 0:
+                        waiting = list(request["outputs"])
+                        self._pending_play = None
+                        self.last_playback_error = "Hết thời gian chờ 10 phút: " + ", ".join(waiting)
+                        _LOGGER.warning("AURA pending playback timed out: %s", waiting)
+                        self.notify()
+                        return
+                    ready = [x for x in request["outputs"] if not self._speaker_busy_reason(x)]
+                    if request["grouped"]:
+                        if len(ready) == len(request["outputs"]):
+                            # Native multiroom is atomic: start only when all members are free.
+                            self._pending_play = None
+                            try:
+                                await self._play_now(request["track_id"], request["outputs"],
+                                                     request["queue"], True)
+                            except SourceError as err:
+                                self.last_playback_error = f"Loa hết bận nhưng không phát được: {err}"
+                                self.notify()
+                            return
+                    elif ready:
+                        track_id = request["track_id"]
+                        if (self.current_track_id != track_id or self.stopped
+                                or self.playback_mode != "speakers"):
+                            # Different song/mode: replace the previous AURA session
+                            # safely, rather than mixing two songs across outputs.
+                            try:
+                                result = await self._play_now(track_id, ready, request["queue"], False)
+                                successful, failed = result["outputs"], result["failures"]
+                            except SourceError as err:
+                                successful, failed = [], [str(err)]
+                        else:
+                            mime = self.tracks[track_id].get("mime") or "audio/mpeg"
+                            url = self.accessible_base_url() + self.signed_path(track_id)
+                            successful, failed = await self._call_outputs("play_media", ready,
+                                {"media_content_id": url, "media_content_type": mime})
+                            if successful:
+                                for x in successful:
+                                    self._owned_outputs[x] = track_id
+                                combined = list(dict.fromkeys([*self.selected_outputs, *successful]))
+                                # No new track generation / restart for speakers
+                                # already playing the same song.
+                                self._set_state(outputs=combined, grouped=False,
+                                                playing=True, stopped=False)
+                        if failed:
+                            self.last_playback_error = "Loa không phát được sau khi hết bận: " + "; ".join(failed)
+                        request["outputs"] = [x for x in request["outputs"] if x not in ready]
+                        if not request["outputs"]:
+                            self._pending_play = None
+                        self.notify()
+                        if not request["outputs"]:
+                            return
+                # State events wake immediately; a low-frequency fallback
+                # handles receivers that fail to send state changes.
+                remaining = request["deadline"] - time.monotonic()
+                if remaining <= 0:
+                    continue
+                try:
+                    await asyncio.wait_for(self._pending_wakeup.wait(), min(15.0, remaining))
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("Queued AURA speaker playback failed")
+            if self._pending_play is request:
+                self._pending_play = None
+                self.last_playback_error = "Lỗi khi chờ loa; xem nhật ký Home Assistant."
+                self.notify()
 
     async def control(self, action, value=None, expected_track_id="", outputs=None):
+        if action == "stop":
+            # Stop cancels every queued Play even if no session is active yet.
+            self._cancel_pending_play()
         if action in ("shuffle", "repeat"):
             if action == "shuffle":
                 self.shuffle = bool(value)
@@ -666,6 +1011,9 @@ class CloudManager:
                     nxt = self.queue[(idx + (-1 if action == "previous" else 1)) % len(self.queue)]
                 await self.play(nxt, queue=self.queue, outputs=list(self.selected_outputs), grouped=self.grouped)
             return
+        if not self.current_track_id and action == "stop":
+            self._set_state(playing=False, position=0, stopped=True)
+            return
         if not self.current_track_id and action not in ("volume", "mute"):
             raise SourceError("QUEUE_EMPTY", "Chưa chọn bài hát để điều khiển.")
         service_map = {"pause": "media_pause", "resume": "media_play", "stop": "media_stop",
@@ -697,6 +1045,10 @@ class CloudManager:
             else:
                 data = {}
                 target_list = targets[:1] if self.grouped else targets
+            # External apps may take over a speaker while an AURA session is
+            # selected. Never stop/pause/seek somebody else's active media.
+            if action in ("stop", "pause", "resume", "seek"):
+                target_list = [x for x in target_list if not self._speaker_busy_reason(x)]
             successes, failed = await self._call_outputs(service_map[action], target_list, data)
             if failed:
                 self.last_playback_error = "; ".join(failed)
@@ -719,6 +1071,20 @@ class CloudManager:
             self._set_state(position=max(0.0, float(value)))
         elif action in ("volume", "mute"):
             self.notify()
+
+    def update_audio_settings(self, value):
+        """Persist one compact shared sound profile with existing delayed Store writes.
+
+        No network requests, library rescan or extra storage reads are performed.
+        """
+        settings = validate_audio_settings(value)
+        if settings == self.audio_settings:
+            return dict(self.audio_settings)
+        self.audio_settings = settings
+        # Only the small profile file is serialized for interactive EQ changes.
+        self.audio_store.async_delay_save(self._audio_snapshot, 2)
+        self.notify()
+        return dict(self.audio_settings)
 
     def favorite(self, track_id, fav):
         if track_id not in self.tracks:
@@ -747,12 +1113,23 @@ class CloudManager:
                 "current_track": self.public_track(now_track) if now_track else None,
                 "last_played_track": self.public_track(last_track) if last_track else None,
                 "selected_output": self.selected_output, "selected_outputs": self.selected_outputs,
+                "requested_outputs": list(dict.fromkeys([*self.selected_outputs,
+                    *(self._pending_play["outputs"] if self._pending_play else [])])),
                 "playback_mode": self.playback_mode, "grouped": self.grouped,
+                "requested_grouped": self._pending_play["grouped"] if self._pending_play else self.grouped,
                 "position": self._current_position(), "position_updated_at": time.time(),
                 "playing": playing, "stopped": self.stopped,
                 "repeat": self.repeat, "shuffle": self.shuffle,
                 "browser_volume": self.browser_volume, "browser_muted": self.browser_muted,
+                "audio_settings": dict(self.audio_settings, gains=list(self.audio_settings["gains"])),
                 "revision": self.revision, "catalog_revision": self.catalog_revision,
                 "playback_error": self.last_playback_error,
+                "pending_play": ({"track_id": self._pending_play["track_id"],
+                    "track_title": self.tracks.get(self._pending_play["track_id"], {}).get("title", ""),
+                    "outputs": list(self._pending_play["outputs"]),
+                    "grouped": self._pending_play["grouped"],
+                    "expires_at": self._pending_play["expires_at"],
+                    "reasons": {x: self._speaker_busy_reason(x) for x in self._pending_play["outputs"]}}
+                    if self._pending_play else None),
                 "total_tracks": len(self.tracks), "folders": self.folders(),
-                "version": "0.11.0"}
+                "version": "0.14.0"}

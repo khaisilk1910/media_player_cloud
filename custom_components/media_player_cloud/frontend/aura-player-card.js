@@ -1,5 +1,5 @@
 /* AURA Player — native Lovelace Custom Card. No CDN, no external JS dependencies. */
-const AURA_VERSION = "0.11.0";
+const AURA_VERSION = "0.14.0";
 const AURA_EQ_FREQS = [60, 230, 910, 3600, 14000];
 const AURA_PRESETS = {
   flat: [0,0,0,0,0], bass: [7,4,0,-1,1], vocal: [-2,1,5,4,1],
@@ -40,6 +40,120 @@ const escapeHTML = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;"
 const durationText = (n) => Number.isFinite(n) && n >= 0 ? `${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,"0")}` : "--:--";
 const dateText = (n) => n ? new Date(n*1000).toLocaleString("vi-VN") : "Chưa quét";
 
+// Browser-local download dispatcher: one active transfer per integration, shared
+// among cards on the same page. Jobs do not consume Home Assistant startup time.
+// Browser navigation within the HA SPA is supported; closing this tab cancels transfers.
+const AURA_DOWNLOAD_QUEUES = new Map();
+class AuraDownloadQueue {
+  constructor() {
+    this.items=[];this.listeners=new Set();this.running=false;this.folder=null;this.serial=0;
+    this.maxMemoryBytes=384*1024*1024;
+  }
+  subscribe(cb){this.listeners.add(cb);cb();return ()=>this.listeners.delete(cb);}
+  emit(event=null){for(const cb of [...this.listeners])try{cb(event);}catch(e){console.warn("AURA download listener",e);}}
+  enqueue(track,sign) {
+    if(!track?.id)return null;
+    const existing=this.items.find(i=>i.trackId===track.id&&["queued","connecting","downloading"].includes(i.state));
+    if(existing)return existing;
+    if(this.items.filter(i=>["queued","connecting","downloading"].includes(i.state)).length>=100)throw new Error("Hàng chờ tối đa 100 bài.");
+    const fileName=this.safeName(track.name||`${track.title||"aura"}.mp3`);
+    const item={id:++this.serial,trackId:track.id,title:track.title||fileName,fileName,
+      state:"queued",loaded:0,total:0,rate:0,error:"",controller:null,sign};
+    this.items.push(item);this.emit();void this.pump();return item;
+  }
+  safeName(name){return String(name).replace(/[\\/\u0000-\u001f\u007f:*?"<>|]/g,"_").trim().slice(0,180)||"aura-music.mp3";}
+  cancel(id){const item=this.items.find(x=>x.id===id);if(!item||!["queued","connecting","downloading"].includes(item.state))return;
+    item.state="cancelled";item.controller?.abort();this.emit();}
+  clear(){this.items=this.items.filter(i=>!["complete","failed","cancelled","browser"].includes(i.state));this.emit();}
+  async selectFolder(){
+    if(typeof window.showDirectoryPicker!=="function")throw new Error("Trình duyệt chưa hỗ trợ chọn thư mục. AURA sẽ lưu qua Downloads của trình duyệt.");
+    this.folder=await window.showDirectoryPicker({mode:"readwrite",id:"aura-music"});this.emit();
+  }
+  _progress(item){const now=performance.now();const elapsed=Math.max(.2,(now-(item._lastSampleTime||now))/1000);
+    if(!item._lastSampleTime||elapsed>=.35){item.rate=Math.max(0,(item.loaded-(item._lastSampleBytes||0))/elapsed);
+      item._lastSampleTime=now;item._lastSampleBytes=item.loaded;this.emit();}}
+  _nativeDownload(url){const link=document.createElement("a");link.href=url;link.download="";link.hidden=true;
+    document.body.appendChild(link);link.click();link.remove();}
+  async _uniqueFile(name){
+    if(!this.folder)return null;
+    const dot=name.lastIndexOf(".");const base=dot>0?name.slice(0,dot):name;const ext=dot>0?name.slice(dot):"";
+    let candidate=name;
+    for(let index=1;index<=100;index++){
+      try{await this.folder.getFileHandle(candidate);candidate=`${base} (${index+1})${ext}`;}
+      catch(e){if(e.name!=="NotFoundError")throw e;return this.folder.getFileHandle(candidate,{create:true});}
+    }
+    throw new Error("Không thể tạo tên file mới trong thư mục đích.");
+  }
+  async _download(item){
+    item.state="connecting";item.controller=new AbortController();this.emit();
+    const signed=await item.sign(item.trackId);
+    if(item.state==="cancelled")return;
+    const url=new URL(signed.url,window.location.origin);
+    if(url.origin!==window.location.origin||!url.pathname.startsWith("/api/media_player_cloud/download/"))throw new Error("URL tải về không hợp lệ.");
+    const response=await fetch(url.href,{signal:item.controller.signal,credentials:"same-origin",cache:"no-store"});
+    if(!response.ok)throw new Error(`Máy chủ trả về HTTP ${response.status}`);
+    const mime=response.headers.get("content-type")||"";
+    if(mime.startsWith("text/html"))throw new Error("Nguồn trả về HTML thay vì âm thanh.");
+    const contentLength=Number(response.headers.get("content-length"));
+    item.total=Number.isFinite(contentLength)&&contentLength>0?contentLength:0;
+    if(!response.body)throw new Error("Trình duyệt không hỗ trợ nhận dữ liệu theo luồng.");
+    // On supporting desktop browsers, write straight to the chosen directory,
+    // so even huge FLAC files do not occupy browser RAM.
+    let writer=null,reader=null,chunks=[];
+    try {
+      if(this.folder){const handle=await this._uniqueFile(item.fileName);writer=await handle.createWritable();}
+      if(!writer&&item.total>this.maxMemoryBytes){
+        await response.body.cancel();this._nativeDownload(url.href);item.state="browser";
+        item.error="File lớn: trình duyệt quản lý tiến trình tải. Chọn thư mục để xem tiến trình trong AURA.";return;
+      }
+      reader=response.body.getReader();item.state="downloading";this.emit();
+      while(true){
+        if(item.state==="cancelled")throw new DOMException("Cancelled","AbortError");
+        const {done,value}=await reader.read();if(done)break;
+        item.loaded+=value.byteLength;
+        if(writer)await writer.write(value);
+        else{
+          if(item.loaded>this.maxMemoryBytes){
+            await reader.cancel();reader=null;chunks=[];this._nativeDownload(url.href);item.state="browser";
+            item.error="File vượt 384 MB: tiến trình tiếp tục trong trình duyệt.";return;
+          }
+          chunks.push(value);
+        }
+        this._progress(item);
+      }
+      if(writer){await writer.close();writer=null;item.state="complete";}
+      else{
+        const blob=new Blob(chunks,{type:mime||"application/octet-stream"});chunks=[];
+        const objectURL=URL.createObjectURL(blob);
+        const link=document.createElement("a");link.href=objectURL;link.download=item.fileName;link.hidden=true;
+        document.body.appendChild(link);link.click();link.remove();
+        setTimeout(()=>URL.revokeObjectURL(objectURL),60000);
+        // Browsers do not expose a reliable "saved to disk" completion event.
+        item.state="complete";item.error="Đã chuyển file cho trình duyệt lưu.";
+      }
+    } finally {
+      if(reader){try{await reader.cancel();}catch{}}
+      if(writer){try{await writer.abort();}catch{}}
+    }
+  }
+  async pump(){
+    if(this.running)return;this.running=true;
+    try{let item;while((item=this.items.find(x=>x.state==="queued"))){
+      try{await this._download(item);}
+      catch(e){if(item.state!=="cancelled"){
+        item.state="failed";item.error=String(e.message||e);
+      }}
+      finally{item.controller=null;item.sign=null;this.emit({finished:item});}
+    }}finally{this.running=false;this.emit();}
+  }
+}
+function auraDownloadsFor(entryId){const id=entryId||"default";
+  if(!AURA_DOWNLOAD_QUEUES.has(id))AURA_DOWNLOAD_QUEUES.set(id,new AuraDownloadQueue());
+  return AURA_DOWNLOAD_QUEUES.get(id);
+}
+const auraBytes = (n)=> n>=1048576?`${(n/1048576).toFixed(1)} MB`:`${Math.round(n/1024)} KB`;
+
+
 const AURA_STYLES = `
 [hidden]{display:none!important}
 
@@ -64,7 +178,11 @@ const AURA_STYLES = `
 .transport{justify-content:center;gap:clamp(5px,1.2vw,17px);margin:10px 0 20px;width:100%}.iconbtn{border:0;background:none;color:var(--au-volume-inactive);display:grid;place-items:center;min-width:31px;height:39px;border-radius:12px;font-size:19px;transition:color .2s,background .2s}.iconbtn:hover{color:var(--au-text);background:var(--au-interact)}.iconbtn.active{color:var(--au-gold)}.primary{width:64px;height:64px;border:0;border-radius:50%;background:linear-gradient(145deg,var(--au-button1),var(--au-button2));color:var(--au-on-accent);font-size:27px;box-shadow:0 0 32px var(--au-outline);display:grid;place-items:center;transition:transform .2s}.primary:hover{transform:scale(1.06)}.primary:disabled{opacity:.4}
 .soundbar{width:100%;border-top:1px solid var(--au-border);padding-top:17px;justify-content:space-between;gap:12px;flex-wrap:wrap}.volume{display:flex;align-items:center;gap:10px;min-width:130px;flex:1}.volume input{width:100%;accent-color:var(--au-gold)}.speed{display:flex;align-items:center;gap:7px;color:var(--au-muted);font-size:11px}.speed select{min-width:0;padding:7px}
 .sidebar{display:flex;flex-direction:column;padding:17px;height:710px;min-height:0;min-width:0;overflow:hidden}.tabs{background:var(--au-interact);padding:5px;border-radius:14px;gap:4px}.tab{flex:1;min-width:0;background:transparent;color:var(--au-muted);font-size:12px;border:0;padding:10px 5px;border-radius:10px}.tab.on{background:var(--au-highlight);color:var(--au-text);font-weight:700;box-shadow:0 4px 12px #0003}.panel{padding:15px 1px 0;min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden}#panel-eq,#panel-lyrics{overflow-y:auto;scrollbar-width:thin}.panel[hidden]{display:none!important}.bar{display:flex;gap:8px;align-items:center;margin-bottom:10px}.field{width:100%;padding:11px 12px;min-width:0;color:var(--au-text);background:var(--au-interact);font-size:12px}.field::placeholder{color:var(--au-muted)}.btn{padding:10px 13px;white-space:nowrap;font-size:12px;font-weight:700}.gold{color:var(--au-on-accent);background:linear-gradient(145deg,var(--au-button1),var(--au-button2));border-color:var(--au-outline)}.gold:hover{filter:brightness(1.08)}.filter{font-size:11px;padding:7px 10px;border-radius:22px;white-space:nowrap}.filter.active{background:var(--au-highlight);border-color:var(--au-outline);color:var(--au-gold)}
-.tracklist,.sourcelist{flex:1;min-height:0;height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-color:var(--au-outline) transparent;scrollbar-width:thin;padding-right:4px}.songrow{display:flex;align-items:center;gap:10px;width:100%;padding:9px;border:1px solid transparent;border-radius:13px;margin:3px 0;text-align:left;background:transparent;color:var(--au-text)}.songrow:hover{background:#ffffff09}.songrow.now{background:var(--au-highlight);border-color:var(--au-outline)}.songrow:focus-visible{outline:1px solid var(--au-gold)}.thumbnail{width:42px;height:42px;border-radius:9px;flex:none;object-fit:cover;background:var(--au-control);display:grid;place-items:center;color:var(--au-gold);font-size:20px}.trackmain{min-width:0;gap:10px;flex:1}.tracktext{min-width:0;flex:1}.trackname,.trackartist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trackname{font-size:12px;font-weight:700}.trackartist{color:var(--au-muted);font-size:10px;margin-top:4px}.favorite{color:#9795a0;background:transparent;border:0;font-size:20px;padding:5px}.favorite.on{color:var(--au-favorite)}.download{color:var(--au-gold);background:transparent;border:0;font-size:20px;padding:5px;border-radius:8px}.download:hover{background:var(--au-highlight);color:var(--au-bright)}.songactions{display:flex;align-items:center;gap:2px;flex:none}.volume-btn{background:transparent;border:0;color:var(--au-soft-text);padding:5px 7px;border-radius:7px;min-width:30px}.volume-btn.on{color:#eea7a7}.viz-live-toggle{font-size:10px;color:var(--au-gold);border:1px solid var(--au-outline);background:var(--au-highlight);border-radius:8px;padding:6px 9px}.viz-live-toggle:hover{filter:brightness(1.14)}.smallmeta{font-size:10px;color:var(--au-muted)}.summary{margin-top:10px;text-align:center;font-size:10px;color:var(--au-muted)}.source-head{justify-content:space-between;gap:7px;margin:5px 0 12px}.sourcebox{border:1px solid var(--au-border);padding:12px;border-radius:14px;background:#ffffff07;margin:0 0 10px}.srow{gap:10px;justify-content:space-between}.sname{font-size:12px;font-weight:750;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.source-kind{font-size:10px;color:var(--au-muted);margin:3px 0}.source-note{font-size:11px;color:var(--au-muted);line-height:1.55;overflow-wrap:anywhere;margin-top:6px}.warn{color:#fa9e9e}.ok{color:#70d7ab}.spinning{color:#e9c76d}.mini{font-size:11px;padding:6px 8px;border:1px solid var(--au-border);border-radius:8px;background:var(--au-interact);color:var(--au-text)}.mini:hover{background:#ffffff16}.sactions{display:flex;gap:5px;flex-wrap:wrap;margin-top:11px}.panel-label{font-size:12px;font-weight:700;margin:7px 0 11px}.eq-presets{display:flex;gap:6px;flex-wrap:wrap}.eq-presets button{font-size:11px;padding:7px 9px;border-radius:9px;border:1px solid var(--au-border);background:#ffffff0a;color:var(--au-soft-text)}.eq-presets button:hover{background:var(--au-highlight)}.eq-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:15px 5px;background:#ffffff07;border:1px solid var(--au-border);border-radius:16px;margin-top:18px}.eq-band{display:flex;flex-direction:column;align-items:center;gap:8px}.eq-val{font-size:10px;color:var(--au-gold);font-variant-numeric:tabular-nums}.eq-band input{writing-mode:vertical-lr;direction:rtl;appearance:slider-vertical;width:20px;height:125px;accent-color:var(--au-gold);cursor:pointer}.eq-freq{font-size:10px;color:var(--au-muted)}.studio{margin-top:16px;padding:11px;background:#ffffff06;border:1px solid var(--au-border);border-radius:12px}.studioitem{display:flex;align-items:center;gap:10px;margin:8px 0;color:var(--au-soft-text);font-size:11px}.studioitem span:first-child{width:91px;flex:none}.studioitem input[type="range"]{flex:1;min-width:0;accent-color:var(--au-gold)}.studioitem output{min-width:40px;text-align:right;color:var(--au-gold);font-size:11px}.notice{background:var(--au-highlight);border:1px solid var(--au-outline);color:var(--au-soft-text);padding:11px;border-radius:11px;font-size:11px;line-height:1.65;margin-top:18px}.lyric-empty{text-align:center;padding:55px 12px;color:var(--au-muted);font-size:12px;line-height:1.8}.bottomline{justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:15px;font-size:10px;color:var(--au-muted)}.empty{text-align:center;color:var(--au-muted);font-size:12px;line-height:1.8;padding:30px 12px}.footererror{color:#ffabab;font-size:11px;margin-top:7px}
+.tracklist,.sourcelist{flex:1;min-height:0;height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-color:var(--au-outline) transparent;scrollbar-width:thin;padding-right:4px}.songrow{display:flex;align-items:center;gap:10px;width:100%;padding:9px;border:1px solid transparent;border-radius:13px;margin:3px 0;text-align:left;background:transparent;color:var(--au-text)}.songrow:hover{background:#ffffff09}.songrow.now{background:var(--au-highlight);border-color:var(--au-outline)}.songrow:focus-visible{outline:1px solid var(--au-gold)}.thumbnail{width:42px;height:42px;border-radius:9px;flex:none;object-fit:cover;background:var(--au-control);display:grid;place-items:center;color:var(--au-gold);font-size:20px}.trackmain{min-width:0;gap:10px;flex:1}.tracktext{min-width:0;flex:1}.trackname,.trackartist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.trackname{font-size:12px;font-weight:700}.trackartist{color:var(--au-muted);font-size:10px;margin-top:4px}.favorite{color:#9795a0;background:transparent;border:0;font-size:20px;padding:5px}.favorite.on{color:var(--au-favorite)}.download{color:var(--au-gold);background:transparent;border:0;font-size:20px;padding:5px;border-radius:8px}.download:hover{background:var(--au-highlight);color:var(--au-bright)}.songactions{display:flex;align-items:center;gap:2px;flex:none}.volume-btn{background:transparent;border:0;color:var(--au-soft-text);padding:5px 7px;border-radius:7px;min-width:30px}.volume-btn.on{color:#eea7a7}.viz-live-toggle{font-size:10px;color:var(--au-gold);border:1px solid var(--au-outline);background:var(--au-highlight);border-radius:8px;padding:6px 9px}.viz-live-toggle:hover{filter:brightness(1.14)}.smallmeta{font-size:10px;color:var(--au-muted)}.summary{margin-top:10px;text-align:center;font-size:10px;color:var(--au-muted)}.source-head{justify-content:space-between;gap:7px;margin:5px 0 12px}.sourcebox{border:1px solid var(--au-border);padding:12px;border-radius:14px;background:#ffffff07;margin:0 0 10px}.srow{gap:10px;justify-content:space-between}.sname{font-size:12px;font-weight:750;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.source-kind{font-size:10px;color:var(--au-muted);margin:3px 0}.source-note{font-size:11px;color:var(--au-muted);line-height:1.55;overflow-wrap:anywhere;margin-top:6px}.warn{color:#fa9e9e}.ok{color:#70d7ab}.spinning{color:#e9c76d}.mini{font-size:11px;padding:6px 8px;border:1px solid var(--au-border);border-radius:8px;background:var(--au-interact);color:var(--au-text)}.mini:hover{background:#ffffff16}.sactions{display:flex;gap:5px;flex-wrap:wrap;margin-top:11px}.panel-label{font-size:12px;font-weight:700;margin:7px 0 11px}.eq-presets{display:flex;gap:6px;flex-wrap:wrap}.eq-presets button{font-size:11px;padding:7px 9px;border-radius:9px;border:1px solid var(--au-border);background:#ffffff0a;color:var(--au-soft-text)}.eq-presets button:hover{background:var(--au-highlight)}
+.eq-presets button.active,.eq-presets button[aria-pressed="true"]{border-color:var(--au-gold);background:var(--au-highlight);color:var(--au-bright);font-weight:800;box-shadow:0 0 0 1px var(--au-outline),0 0 15px var(--au-highlight)}
+.eq-presets button:focus-visible{outline:2px solid var(--au-gold);outline-offset:2px}
+.eq-mode{display:flex;align-items:center;justify-content:space-between;gap:7px;font-size:10px;margin-top:9px;color:var(--au-muted)}
+.eq-mode strong{color:var(--au-gold);font-size:11px}.eq-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:15px 5px;background:#ffffff07;border:1px solid var(--au-border);border-radius:16px;margin-top:18px}.eq-band{display:flex;flex-direction:column;align-items:center;gap:8px}.eq-val{font-size:10px;color:var(--au-gold);font-variant-numeric:tabular-nums}.eq-band input{writing-mode:vertical-lr;direction:rtl;appearance:slider-vertical;width:20px;height:125px;accent-color:var(--au-gold);cursor:pointer}.eq-freq{font-size:10px;color:var(--au-muted)}.studio{margin-top:16px;padding:11px;background:#ffffff06;border:1px solid var(--au-border);border-radius:12px}.studioitem{display:flex;align-items:center;gap:10px;margin:8px 0;color:var(--au-soft-text);font-size:11px}.studioitem span:first-child{width:91px;flex:none}.studioitem input[type="range"]{flex:1;min-width:0;accent-color:var(--au-gold)}.studioitem output{min-width:40px;text-align:right;color:var(--au-gold);font-size:11px}.notice{background:var(--au-highlight);border:1px solid var(--au-outline);color:var(--au-soft-text);padding:11px;border-radius:11px;font-size:11px;line-height:1.65;margin-top:18px}.lyric-empty{text-align:center;padding:55px 12px;color:var(--au-muted);font-size:12px;line-height:1.8}.bottomline{justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:15px;font-size:10px;color:var(--au-muted)}.empty{text-align:center;color:var(--au-muted);font-size:12px;line-height:1.8;padding:30px 12px}.footererror{color:#ffabab;font-size:11px;margin-top:7px}
 .modal-back{position:absolute;inset:0;background:var(--au-overlay);z-index:5;display:grid;place-items:center;padding:18px;backdrop-filter:blur(8px)}.modal-back[hidden]{display:none}.modal{max-width:490px;width:100%;max-height:90%;overflow:auto;padding:24px;border-radius:23px;background:var(--au-modal);border:1px solid var(--au-border);box-shadow:0 28px 80px #0009}.modal h3{font-family:Georgia,serif;font-size:21px;margin:0 0 6px}.modal p{font-size:11px;color:var(--au-muted);line-height:1.6}.formitem{display:block;font-size:11px;color:var(--au-soft-text);margin-top:13px}.formitem input,.formitem select{display:block;margin-top:7px;width:100%;border:1px solid var(--au-border);border-radius:10px;background:var(--au-control);color:var(--au-text);padding:12px;outline:0}.formitem select option{background:var(--au-control2)}.modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:18px}.modal-help{font-size:10px;color:var(--au-muted);margin-top:6px}.divider{height:1px;background:var(--au-border);margin:13px 0}
 @media(max-width:880px){.grid{grid-template-columns:1fr}.sidebar{height:575px;min-height:0}.stage{padding:18px 22px}.cover-stage{width:214px;height:214px}.aura{border-radius:19px}}
 @media(max-width:520px){.aura{padding:12px}.topbar{gap:10px}.topright{width:100%}.topright .select{flex:1;max-width:none}.subtitle{display:none}.stage{padding:16px 14px}.cover-stage{width:185px;height:185px;margin:12px auto 23px}.sidebar{padding:12px}.tabs .tab{font-size:11px}.transport{gap:5px}.iconbtn{min-width:29px}.brand-name{font-size:21px}.visual{padding:9px}}
@@ -81,6 +199,24 @@ const AURA_STYLES = `
 .output-menu .group-opt{border-top:1px solid #ffffff15;margin-top:7px;padding-top:9px}.unlock-audio{margin:10px auto 0;background:var(--au-highlight);border:1px solid var(--au-outline);color:var(--au-bright);border-radius:10px;padding:9px 13px;font-size:11px}
 @media(max-width:520px){.output-picker{flex:1;max-width:none}.output-trigger{max-width:none}.output-menu{left:0;right:auto;width:min(340px,88vw)}}
 @media(prefers-reduced-motion:reduce){.vinyl{animation:none!important}*{transition:none!important}}
+
+/* Speaker reservation and download queue – scroll within fixed-size Lovelace cards. */
+.speaker-wait{width:100%;margin:5px 0 13px;padding:12px 13px;border:1px solid var(--au-outline);border-radius:12px;background:var(--au-highlight);font-size:11px;line-height:1.5;display:flex;align-items:center;gap:12px;justify-content:space-between}
+.speaker-wait strong{color:var(--au-bright)}.speaker-wait .mini{flex:none}
+.download-head{display:flex;align-items:center;gap:6px;margin:0 0 6px;flex-wrap:wrap}
+.download-head span{font-size:11px;font-weight:700;color:var(--au-gold);margin-right:auto}
+.download-head button{font-size:10px;padding:5px 7px}
+.download-panel{flex:none;min-height:0;max-height:192px;overflow-y:auto;border:1px solid var(--au-outline);border-radius:12px;background:var(--au-interact);padding:9px;margin:0 0 8px;scrollbar-width:thin}
+.download-entry{padding:7px 2px;border-bottom:1px solid var(--au-border)}.download-entry:last-child{border-bottom:0}
+.download-label{display:flex;align-items:center;gap:8px;justify-content:space-between;font-size:10px}
+.download-label strong{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0;flex:1}
+.download-label .mini{font-size:11px;padding:2px 6px;flex:none}
+.download-status{font-size:10px;color:var(--au-muted);margin-top:4px;overflow-wrap:anywhere}
+.download-meter{height:5px;overflow:hidden;background:var(--au-control2);border-radius:9px;margin-top:6px}
+.download-meter > span{height:100%;display:block;background:var(--au-gold);border-radius:9px;transition:width .12s linear}
+.download-meter.indeterminate > span{width:32%;animation:aura-dl-indeterminate 1.3s infinite ease-in-out}
+@keyframes aura-dl-indeterminate{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
+@media(prefers-reduced-motion:reduce){.download-meter.indeterminate > span{animation:none}}
 
 ${AURA_THEME_VARS}
 .aura{color:var(--au-text);transition:background-color .28s ease,border-color .28s ease,color .28s ease}
@@ -252,8 +388,9 @@ class AuraPlayerCard extends HTMLElement {
     this._volumeTimer=null;this._volumePendingUntil=0;this._volumeSentKey="";
     this.monitorCtx=null;this.monitorSource=null;this.monitorAnalyser=null;this.monitorGain=null;
     this.monitorTrackId="";this._monitorLoading="";this._monitorSerial=0;this._monitorBlocked=false;this._fftSignalDetected=false;
-    this.current=null; this.lastPlayed=null; this.isPlaying=false; this.shuffle=false; this.repeat="off";
-    this.eq=[0,0,0,0,0]; this.preamp=0; this.balance=0; this.compression=false; this.viz=0; this.modal=null;
+    this._downloadQueue=null;this._downloadUnsubscribe=null;this._pendingPlay=null;this._pendingShownToken="";this.current=null; this.lastPlayed=null; this.isPlaying=false; this.shuffle=false; this.repeat="off";
+    this.eq=[0,0,0,0,0]; this.eqPreset="flat"; this.preamp=0; this.balance=0; this.compression=false; this.speed=1; this.viz=0; this.modal=null;
+    this._eqEditPending=false;this._eqSaveTimer=null;this._eqRemoteSignature="";
     try {const savedViz=Number(window.localStorage.getItem("aura-player-viz"));
       if(Number.isInteger(savedViz)&&savedViz>=0&&savedViz<AURA_VIZ.length)this.viz=savedViz;
     }catch{/* Local storage may be disabled in privacy mode. */} this.loading=false; this.err="";
@@ -303,7 +440,10 @@ class AuraPlayerCard extends HTMLElement {
   }
   connectedCallback(){
     if(this._mounted)return;this._mounted=true;this._renderStatic();this._startResizeTracking();
+    this._downloadQueue=auraDownloadsFor(this._config?.entry_id);
+    this._downloadUnsubscribe=this._downloadQueue.subscribe(event=>this._renderDownloadQueue(event));
     this._timer=setInterval(()=>{if(this.isConnected && !document.hidden)this.refresh(false);},30000);
+    this._pendingTimer=setInterval(()=>{if(this.isConnected)this._renderPendingPlay();},1000);
     // The analyser streams a separate silent copy only while this dashboard is visible.
     this._visibilityHandler=()=>{
       if(document.hidden){this.$("monitorAudio")?.pause();}
@@ -322,13 +462,15 @@ class AuraPlayerCard extends HTMLElement {
     if(this._hass){this._subscribe();this.refresh();}this._animate();
   }
   disconnectedCallback(){
-    this._mounted=false;clearInterval(this._timer);cancelAnimationFrame(this._raf);
+    this._mounted=false;clearInterval(this._timer);clearInterval(this._pendingTimer);cancelAnimationFrame(this._raf);
+    if(this._downloadUnsubscribe){this._downloadUnsubscribe();this._downloadUnsubscribe=null;}
     if(this._resizeObserver){this._resizeObserver.disconnect();this._resizeObserver=null;}
     if(this._visibilityHandler)document.removeEventListener("visibilitychange",this._visibilityHandler);
     if(this._storageThemeHandler)window.removeEventListener("storage",this._storageThemeHandler);
     if(this._localThemeHandler)window.removeEventListener("aura-theme-preference",this._localThemeHandler);
     this._teardownSubscription();this._browserSerial++;this._monitorSerial++;this._coverToken++;
-    clearTimeout(this._volumeTimer);
+    clearTimeout(this._volumeTimer);clearTimeout(this._eqSaveTimer);
+    if(this._eqEditPending)this._saveAudioSettings();
     const audio=this.$("audio");if(audio){audio.pause();audio.removeAttribute("src");}
     this._disposeAudioGraphs();
   }
@@ -382,9 +524,9 @@ class AuraPlayerCard extends HTMLElement {
     this.backend=s;this.sources=s.sources||[];this.outputs=s.outputs||[];this.folders=s.folders||[];
     this._catalogRevision=s.catalog_revision;
     if(!this._selectionDirty){
-      this.selectedOutputs=[...(s.selected_outputs||[])];
+      this.selectedOutputs=[...(s.requested_outputs||s.selected_outputs||[])];
       this.output=this.selectedOutputs.length?"speakers":"browser";
-      this.grouped=!!s.grouped;
+      this.grouped=!!(s.requested_grouped??s.grouped);
     }
     const oldTrack=this.current?.id;
     const oldCover=this.current?.cover_url||"";
@@ -397,6 +539,9 @@ class AuraPlayerCard extends HTMLElement {
       const item=this.tracks.find(t=>t.id===this.current.id);
       if(item){item.cover_url=this.current.cover_url;item.cover_source=this.current.cover_source;}
     }
+    this._pendingPlay=s.pending_play||null;
+    this._renderPendingPlay();
+    this._receiveAudioSettings(s.audio_settings);
     this.isPlaying=!!s.playing;this.shuffle=!!s.shuffle;this.repeat=s.repeat||"off";
     this._sessionMode=s.playback_mode||"browser";
     const sessionChanged=first||this._sessionRevision!==s.revision;
@@ -485,6 +630,7 @@ class AuraPlayerCard extends HTMLElement {
           <div class="songinfo"><div style="min-width:0"><div class="eyebrow" id="badge">AURA CLOUD MUSIC</div><div id="songtitle" class="songtitle">Không có bài hát</div><div id="artist" class="artist">Thêm nguồn nhạc để bắt đầu</div></div><button class="iconbtn" data-action="favorite" id="favorite" title="Yêu thích">♡</button></div>
           </div>
           <div class="visual" id="visualWrap"><div class="flex vhead"><span id="vizcaption">✦ SÓNG ÂM THỜI GIAN THỰC</span><button type="button" class="viz-live-toggle" id="vizunlock" data-action="viz-live" hidden>Bật sóng realtime</button><select class="select" id="viz" title="Chọn trong 20 hiệu ứng sóng âm"><optgroup label="10 mẫu AURA cổ điển">${AURA_VIZ.slice(0,10).map((n,i)=>`<option value="${i}">${String(i+1).padStart(2,"0")}. ${escapeHTML(n)}</option>`).join("")}</optgroup><optgroup label="10 mẫu AURA mới · Modern">${AURA_VIZ.slice(10).map((n,i)=>`<option value="${i+10}">${String(i+11).padStart(2,"0")}. ${escapeHTML(n)}</option>`).join("")}</optgroup></select></div><canvas id="canvas" aria-label="Hiệu ứng âm nhạc"></canvas></div>
+          <div class="speaker-wait" id="speakerWait" hidden role="status"><span id="speakerWaitText"></span><button type="button" class="mini" data-action="cancel-speaker-wait">Hủy chờ</button></div>
           <div class="progress"><input id="seek" class="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Tua bài hát"><div class="time"><span id="time">0:00</span><span id="duration">--:--</span></div></div>
           <div class="transport"><button class="iconbtn" id="shuffle" data-action="shuffle" title="Trộn bài">⤨</button><button class="iconbtn" data-action="previous" title="Bài trước">⏮</button><button class="iconbtn" data-action="rewind" title="Lùi 10 giây">↶</button><button id="play" class="primary" data-action="toggle" title="Phát / tạm dừng">▶</button><button class="iconbtn" data-action="stop" title="Dừng phát trên tất cả loa đã chọn">■</button><button class="iconbtn" data-action="forward" title="Tới 10 giây">↷</button><button class="iconbtn" data-action="next" title="Bài tiếp">⏭</button><button class="iconbtn" id="repeat" data-action="repeat" title="Lặp lại">⇄</button></div>
           <div class="soundbar"><div class="volume"><button type="button" class="volume-btn" id="mute" data-action="mute" title="Tắt / bật âm thanh" aria-label="Mute">◖))</button><input id="volume" type="range" min="0" max="100" value="85" aria-label="Âm lượng"><span class="smallmeta" id="volumeValue">85%</span></div><div class="speed">Tốc độ <select class="select" id="speed"><option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="1" selected>1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></div></div>
@@ -493,11 +639,14 @@ class AuraPlayerCard extends HTMLElement {
         <section class="panel" id="panel-library"><div class="bar"><input id="search" class="field" placeholder="Tìm bài hát, nghệ sĩ..." aria-label="Tìm nhạc"><button class="btn gold" data-action="add">＋ Nguồn</button></div>
           <div class="bar"><select id="source" class="select" style="flex:1;min-width:0"><option value="">Tất cả nguồn</option></select><select id="folder" class="select" style="flex:1;min-width:0"><option value="">Tất cả thư mục</option></select></div>
           <div class="bar"><button class="filter active" data-action="all">Tất cả</button><button class="filter" data-action="favorites">♡ Yêu thích</button><span class="smallmeta" id="count" style="margin-left:auto">0 bài hát</span></div>
+          <div class="download-head"><span id="downloadCount">Tải xuống · 0</span><button type="button" class="mini" data-action="toggle-downloads" id="toggleDownloads">Hàng chờ ⌄</button></div>
+          <section class="download-panel" id="downloadPanel" hidden aria-label="Tiến trình tải bài hát"><div class="download-head"><span>HÀNG CHỜ TẢI NHẠC</span><button type="button" class="mini" data-action="download-folder">Chọn thư mục</button><button type="button" class="mini" data-action="clear-downloads">Dọn lịch sử</button></div><div id="downloadItems"></div></section>
           <button id="loadprevious" class="mini" data-action="previous-page" style="width:100%;margin-bottom:6px" hidden>↑ Hiển thị các bài trước</button><div id="tracklist" class="tracklist" role="list"><div class="empty">Đang tải thư viện…</div></div><button id="loadmore" class="btn" data-action="more" style="width:100%;margin-top:9px" hidden>Hiển thị thêm</button></section>
         <section class="panel" id="panel-sources" hidden><div class="source-head"><b class="panel-label">QUẢN LÝ NGUỒN NHẠC</b><button class="btn gold" data-action="add">＋ Thêm</button></div><div id="sourcelist" class="sourcelist"></div></section>
         <section class="panel" id="panel-lyrics" hidden><div class="lyric-empty">♪<div style="font-size:14px;color:#eee;margin:12px 0 6px">Lời bài hát</div>Thư viện cloud hiện đọc tên tệp và thư mục.<br>Đồng bộ lời LRC chưa được hỗ trợ trong bản này.</div></section>
         <section class="panel" id="panel-eq" hidden><div class="source-head"><b class="panel-label">EQUALIZER · 5 BAND</b><button class="mini" data-action="reset-eq">Đặt lại 0 dB</button></div>
-          <div class="eq-presets">${Object.entries({flat:"Chuẩn",bass:"Bass",vocal:"Giọng hát",warm:"Ấm áp",cinema:"Rạp phim",rock:"Rock",jazz:"Jazz"}).map(([id,text])=>`<button data-preset="${id}">${text}</button>`).join("")}</div>
+          <div class="eq-presets">${Object.entries({flat:"Chuẩn",bass:"Bass",vocal:"Giọng hát",warm:"Ấm áp",cinema:"Rạp phim",rock:"Rock",jazz:"Jazz"}).map(([id,text])=>`<button type="button" data-preset="${id}" aria-pressed="false">${text}</button>`).join("")}</div>
+          <div class="eq-mode"><span>Đang sử dụng</span><strong id="eq-active-name" aria-live="polite">Chuẩn</strong></div>
           <div class="eq-grid">${AURA_EQ_FREQS.map((f,i)=>`<div class="eq-band"><span id="gain-${i}" class="eq-val">0 dB</span><input type="range" min="-12" max="12" step="1" value="0" data-eq="${i}" aria-label="EQ ${f} Hz"><span class="eq-freq">${f>=1000?`${f/1000}k`:f}Hz</span></div>`).join("")}</div>
           <div class="studio"><div class="studioitem"><span>Tiền khuếch đại</span><input type="range" min="-12" max="6" step="1" value="0" id="preamp" aria-label="Preamp"><output id="preamp-value">0 dB</output></div><div class="studioitem"><span>Cân bằng L/R</span><input type="range" min="-100" max="100" step="5" value="0" id="balance" aria-label="Stereo balance"><output id="balance-value">C</output></div><div class="studioitem"><span>Nén âm thanh</span><input id="compressor" type="checkbox" aria-label="Dynamic compressor"><span style="width:auto;color:var(--au-muted)">Dynamics compressor</span></div></div>
           <p class="notice"><strong>EQ thực:</strong> áp dụng khi phát trên trình duyệt qua Web Audio API. Khi chọn Cast, DLNA hoặc TV, âm thanh được chuyển trực tiếp sang loa, không xử lý EQ trong trình duyệt.</p>
@@ -518,7 +667,9 @@ class AuraPlayerCard extends HTMLElement {
     this._setTheme(this._themeChoice());
     this._applyResponsiveLayout(this.getBoundingClientRect().width);
     this.$("viz").value=String(this.viz);
+    this._drawEQ();
     this._bindEvents();this._drawStatus();this._drawTracks();this._updatePlayback();
+    this._renderPendingPlay();this._renderDownloadQueue();
   }
   _bindEvents(){
     const root=this.shadowRoot;
@@ -811,6 +962,7 @@ class AuraPlayerCard extends HTMLElement {
         grouped:this.grouped,source_id:this.source,folder:this.folder,q:this.q,favorites:this.favorites});
       this._selectionDirty=false;
       if(result.failures?.length)this._toast("Loa lỗi: "+result.failures.join("; "),true);
+      if(result.queued?.length)this._toast(`⏳ ${result.queued.length} loa bận/chưa kết nối. Chờ tối đa 10 phút; không ghi đè nhạc đang phát.`);
       await this.refresh(false);
     }catch(e){this._toast(`Không phát được: ${this.message(e)}`,true);await this.refresh(false);}
   }
@@ -872,15 +1024,20 @@ class AuraPlayerCard extends HTMLElement {
     if(this.$("outputmenu")&&!e.target.closest("#outputpicker")&&!this.$("outputmenu").hidden){
       this.$("outputmenu").hidden=true;this.$("outputtrigger").setAttribute("aria-expanded","false");
     }
+    const cancelDl=e.target.closest("[data-cancel-download]");if(cancelDl){e.stopPropagation();this._downloadQueue?.cancel(Number(cancelDl.dataset.cancelDownload));return;}
     const dl=e.target.closest("[data-download]");if(dl){e.stopPropagation();this._downloadTrack(dl.dataset.download,dl);return;}
     const fav=e.target.closest("[data-fav]");if(fav){e.stopPropagation();this._setFavorite(fav.dataset.fav);return;}
     const source=e.target.closest("[data-saction]");if(source){this._sourceAction(source.dataset.saction,source.dataset.source);return;}
     const track=e.target.closest("[data-track]");if(track){this._playTrack(this.tracks.find(t=>t.id===track.dataset.track));return;}
     const tab=e.target.closest("[data-tab]");if(tab){this.tab=tab.dataset.tab;this.shadowRoot.querySelectorAll(".tab").forEach(el=>el.classList.toggle("on",el===tab));this.shadowRoot.querySelectorAll(".panel").forEach(el=>el.hidden=el.id!==`panel-${this.tab}`);if(this.tab==="library")this._focusCurrentTrack();return;}
-    const preset=e.target.closest("[data-preset]");if(preset){this._setEQ(AURA_PRESETS[preset.dataset.preset]);return;}
+    const preset=e.target.closest("[data-preset]");if(preset){this._setEQ(AURA_PRESETS[preset.dataset.preset],preset.dataset.preset);return;}
     const b=e.target.closest("[data-action]");if(!b)return;
     switch(b.dataset.action){
       case "refresh":this.refresh(true);break;case "add":this._openSource();break;
+      case "cancel-speaker-wait":this.command("cancel_pending_play").catch(e=>this._toast(this.message(e),true));break;
+      case "toggle-downloads":this.$("downloadPanel").hidden=!this.$("downloadPanel").hidden;break;
+      case "clear-downloads":this._downloadQueue?.clear();break;
+      case "download-folder":this._chooseDownloadFolder();break;
       case "toggle-themes":this.$("thememenu").hidden=!this.$("thememenu").hidden;this.$("themetrigger").setAttribute("aria-expanded",String(!this.$("thememenu").hidden));this.$("outputmenu").hidden=true;this.$("outputtrigger").setAttribute("aria-expanded","false");break;
       case "toggle-outputs":this.$("outputmenu").hidden=!this.$("outputmenu").hidden;this.$("outputtrigger").setAttribute("aria-expanded",String(!this.$("outputmenu").hidden));this.$("thememenu").hidden=true;this.$("themetrigger").setAttribute("aria-expanded","false");break;
       case "unlock":this._unlockBrowser();break;
@@ -898,21 +1055,55 @@ class AuraPlayerCard extends HTMLElement {
       case "shuffle":this.command("control",{control:"shuffle",value:!this.shuffle}).catch(e=>this._toast(this.message(e),true));break;
       case "repeat":this.command("control",{control:"repeat",value:{off:"one",one:"all",all:"off"}[this.repeat]}).catch(e=>this._toast(this.message(e),true));break;
       case "favorite":if(this.current)this._setFavorite(this.current.id);break;
-      case "reset-eq":this._setEQ(AURA_PRESETS.flat);break;
+      case "reset-eq":this._setEQ(AURA_PRESETS.flat,"flat");break;
     }
   }
-  async _downloadTrack(id,button){
-    if(button?.disabled)return;
-    button.disabled=true;
+  _renderPendingPlay(){
+    const panel=this.$("speakerWait");if(!panel)return;
+    const pending=this._pendingPlay;
+    panel.hidden=!pending;
+    if(!pending)return;
+    const remaining=Math.max(0,Math.ceil(Number(pending.expires_at||0)-Date.now()/1000));
+    const min=Math.floor(remaining/60),sec=String(remaining%60).padStart(2,"0");
+    const names=pending.outputs.map(id=>this.outputs.find(o=>o.entity_id===id)?.name||id);
+    this.$("speakerWaitText").textContent=`⏳ Đang chờ ${names.join(", ")} · ${min}:${sec} · ${pending.track_title||"Bài đã chọn"}. Loa rảnh sẽ tự phát.`;
+  }
+  _renderDownloadQueue(event=null){
+    if(!this._mounted)return;
+    const panel=this.$("downloadPanel"),counter=this.$("downloadCount"),body=this.$("downloadItems");
+    if(!panel||!body||!counter)return;
+    const list=this._downloadQueue?.items||[];
+    const active=list.filter(x=>["queued","connecting","downloading"].includes(x.state)).length;
+    counter.textContent=`Tải xuống · ${active} đang chờ/tải`;
+    this.$("toggleDownloads").textContent=panel.hidden?`Hàng chờ (${list.length}) ⌄`:`Hàng chờ (${list.length}) ⌃`;
+    // Don't fully redraw on each 64-KiB chunk (we throttle updates at the queue).
+    body.innerHTML=list.slice(-40).map(item=>{
+      const total=item.total;const percent=total?Math.min(100,Math.round(item.loaded/total*100)):0;
+      const labels={queued:"Đang chờ",connecting:"Kết nối nguồn",downloading:"Đang tải",complete:"Hoàn tất",failed:"Lỗi",cancelled:"Đã hủy",browser:"Đang tải bằng trình duyệt"};
+      const activeItem=["queued","connecting","downloading"].includes(item.state);
+      const speed=item.rate>=1024?` · ${auraBytes(item.rate)}/s`:"";
+      const detail=item.state==="downloading"?`${auraBytes(item.loaded)} / ${total?auraBytes(total):"chưa rõ dung lượng"}${speed}${total?` · ${percent}%`:""}`:(item.error||labels[item.state]);
+      const meter=item.state==="downloading"?`<div class="download-meter ${total?"":"indeterminate"}" role="progressbar" aria-valuemin="0" ${total?`aria-valuenow="${percent}" aria-valuemax="100"`:""}><span style="width:${total?percent:32}%"></span></div>`:"";
+      return `<div class="download-entry"><div class="download-label"><strong title="${escapeHTML(item.fileName)}">${escapeHTML(item.title)}</strong><span>${escapeHTML(labels[item.state]||item.state)}</span>${activeItem?`<button class="mini" data-cancel-download="${item.id}" title="Hủy tải">✕</button>`:""}</div><div class="download-status">${escapeHTML(detail)}</div>${meter}</div>`;
+    }).join("")||`<div class="smallmeta">Nhấn ⤓ bên cạnh bài hát để thêm vào hàng chờ.</div>`;
+    if(event?.finished?.state==="complete")this._toast(`✓ Đã tải xong: ${event.finished.title}`);
+    if(event?.finished?.state==="failed")this._toast(`Tải lỗi ${event.finished.title}: ${event.finished.error}`,true);
+    if(event?.finished?.state==="browser")this._toast("File lớn: trình duyệt sẽ quản lý tiến trình.");
+  }
+  async _chooseDownloadFolder(){
+    try{await this._downloadQueue?.selectFolder();this._toast("Đã chọn thư mục. Các bài tiếp theo sẽ được ghi trực tiếp vào đây.");}
+    catch(e){if(e.name!=="AbortError")this._toast(this.message(e),true);}
+  }
+  async _downloadTrack(id){
+    const track=this.tracks.find(t=>t.id===id)|| (this.current?.id===id?this.current:null);
+    if(!track){this._toast("Không tìm thấy bài hát để tải.",true);return;}
     try{
-      const signed=await this.command("track_url",{track_id:id,download:true});
-      const url=new URL(signed.url,window.location.origin);
-      if(url.origin!==window.location.origin || !url.pathname.startsWith("/api/media_player_cloud/download/"))throw new Error("Invalid download URL");
-      const anchor=document.createElement("a");
-      anchor.href=url.href;anchor.download="";anchor.style.display="none";
-      this.shadowRoot.append(anchor);anchor.click();anchor.remove();
+      this._downloadQueue=auraDownloadsFor(this._config?.entry_id);
+      const item=this._downloadQueue.enqueue(track,trackId=>this.command("track_url",{track_id:trackId,download:true}));
+      this.$("downloadPanel").hidden=false;
+      this._renderDownloadQueue();
+      this._toast(item.state==="queued"?`Đã thêm vào hàng chờ: ${track.title}`:`Đang xử lý: ${track.title}`);
     }catch(e){this._toast("Download: "+this.message(e),true);}
-    finally{if(button)button.disabled=false;}
   }
   async _setFavorite(id){const track=this.tracks.find(t=>t.id===id)||this.current;if(!track)return;const favorite=!track.favorite;
     try{await this.command("favorite",{track_id:id,favorite});track.favorite=favorite;if(this.current?.id===id)this.current.favorite=favorite;this._drawTracks();this._updatePlayback();}catch(e){this._toast(this.message(e),true);}}
@@ -924,9 +1115,9 @@ class AuraPlayerCard extends HTMLElement {
       this._scheduleVolumeSend();
     }
     if(e.target.id==="seek"){this.$("seek").title=`Tua: ${e.target.value}%`;}
-    if(e.target.dataset.eq!==undefined){this.eq[Number(e.target.dataset.eq)]=Number(e.target.value);this._applyEQ();this._drawEQ();}
-    if(e.target.id==="preamp"){this.preamp=Number(e.target.value);this._applyEQ();this.$("preamp-value").textContent=`${this.preamp>0?"+":""}${this.preamp} dB`;}
-    if(e.target.id==="balance"){this.balance=Number(e.target.value);this._applyEQ();this.$("balance-value").textContent=this.balance===0?"C":this.balance<0?`L ${-this.balance}`:`R ${this.balance}`;}
+    if(e.target.dataset.eq!==undefined){this.eq[Number(e.target.dataset.eq)]=Number(e.target.value);this.eqPreset="custom";this._applyEQ();this._drawEQ();this._scheduleAudioSettingsSave();}
+    if(e.target.id==="preamp"){this.preamp=Number(e.target.value);this._applyEQ();this.$("preamp-value").textContent=`${this.preamp>0?"+":""}${this.preamp} dB`;this._scheduleAudioSettingsSave();}
+    if(e.target.id==="balance"){this.balance=Number(e.target.value);this._applyEQ();this.$("balance-value").textContent=this.balance===0?"C":this.balance<0?`L ${-this.balance}`:`R ${this.balance}`;this._scheduleAudioSettingsSave();}
   }
   _handleChange(e){
     if(e.target.id==="browser-output"){
@@ -953,12 +1144,13 @@ class AuraPlayerCard extends HTMLElement {
       this.viz=Math.max(0,Math.min(AURA_VIZ.length-1,Number(e.target.value)||0));
       try{window.localStorage.setItem("aura-player-viz",String(this.viz));}catch{/* Optional preference. */}
     }
-    if(e.target.id==="speed")this.$("audio").playbackRate=Number(e.target.value);
+    if(e.target.id==="speed"){this.speed=Number(e.target.value);this.$("audio").playbackRate=this.speed;this._scheduleAudioSettingsSave(true);}
     if(e.target.id==="seek")this._control("seek",e.target.value);
     if(e.target.id==="volume")this._scheduleVolumeSend(true);
     if(e.target.id==="provider")this._providerHelp();
     if(e.target.id==="mediaRootSelect" && e.target.value){this.$("sourceLocation").value=e.target.value;}
-    if(e.target.id==="compressor"){this.compression=e.target.checked;this._rewireDynamics();}
+    if(e.target.id==="compressor"){this.compression=e.target.checked;this._rewireDynamics();this._scheduleAudioSettingsSave(true);}
+    if(e.target.dataset.eq!==undefined||e.target.id==="preamp"||e.target.id==="balance")this._scheduleAudioSettingsSave(true);
   }
   async _sourceAction(action,id){
     const s=this.sources.find(x=>x.id===id);if(!s)return;
@@ -1104,8 +1296,59 @@ class AuraPlayerCard extends HTMLElement {
     this.preampNode?.gain.setTargetAtTime(Math.pow(10,this.preamp/20),this.audioCtx.currentTime,.02);
     this.pannerNode?.pan.setTargetAtTime(this.balance/100,this.audioCtx.currentTime,.02);
   }
-  _drawEQ(){this.eq.forEach((v,i)=>{const x=this.$(`gain-${i}`);if(x)x.textContent=`${v>0?"+":""}${v} dB`;const slider=this.shadowRoot.querySelector(`[data-eq="${i}"]`);if(slider)slider.value=v;});}
-  _setEQ(values){this.eq=[...values];this._applyEQ();this._drawEQ();this._toast("Đã chọn cấu hình EQ · "+(this._sessionMode==="browser"?"có hiệu lực":"chỉ có hiệu lực trên trình duyệt"));}
+  _drawEQ(){
+    this.eq.forEach((v,i)=>{const x=this.$(`gain-${i}`);if(x)x.textContent=`${v>0?"+":""}${v} dB`;const slider=this.shadowRoot.querySelector(`[data-eq="${i}"]`);if(slider)slider.value=v;});
+    const names={flat:"Chuẩn",bass:"Bass",vocal:"Giọng hát",warm:"Ấm áp",cinema:"Rạp phim",rock:"Rock",jazz:"Jazz",custom:"Tùy chỉnh"};
+    this.shadowRoot.querySelectorAll("[data-preset]").forEach(button=>{
+      const active=button.dataset.preset===this.eqPreset;
+      button.classList.toggle("active",active);button.setAttribute("aria-pressed",String(active));
+    });
+    const activeName=this.$("eq-active-name");if(activeName)activeName.textContent=names[this.eqPreset]||"Tùy chỉnh";
+  }
+  _setEQ(values,preset="custom"){
+    if(!Array.isArray(values)||values.length!==5)return;
+    this.eq=[...values];this.eqPreset=preset;this._applyEQ();this._drawEQ();
+    this._scheduleAudioSettingsSave(true);
+    this._toast("EQ: "+(this.$("eq-active-name")?.textContent||"Tùy chỉnh")+" · "+(this._sessionMode==="browser"?"có hiệu lực":"chỉ có hiệu lực trên trình duyệt"));
+  }
+  _audioSettings(){return {preset:this.eqPreset,gains:[...this.eq],preamp:this.preamp,balance:this.balance,compression:this.compression,speed:this.speed};}
+  _receiveAudioSettings(settings){
+    if(!settings||this._eqEditPending)return;
+    const signature=JSON.stringify(settings);
+    if(signature===this._eqRemoteSignature)return;
+    this._eqRemoteSignature=signature;
+    this.eq=Array.isArray(settings.gains)&&settings.gains.length===5?[...settings.gains]:[0,0,0,0,0];
+    this.eqPreset=Object.hasOwn(AURA_PRESETS,settings.preset)||settings.preset==="custom"?settings.preset:"custom";
+    this.preamp=Number(settings.preamp??0);this.balance=Number(settings.balance??0);
+    this.compression=!!settings.compression;this.speed=Number(settings.speed??1);
+    this._drawEQ();this._applyEQ();this._rewireDynamics();
+    for(const [id,value] of [["preamp",this.preamp],["balance",this.balance],["speed",this.speed]]){
+      const field=this.$(id);if(field)field.value=String(value);
+    }
+    if(this.$("compressor"))this.$("compressor").checked=this.compression;
+    if(this.$("preamp-value"))this.$("preamp-value").textContent=`${this.preamp>0?"+":""}${this.preamp} dB`;
+    if(this.$("balance-value"))this.$("balance-value").textContent=this.balance===0?"C":this.balance<0?`L ${-this.balance}`:`R ${this.balance}`;
+    if(this.$("audio"))this.$("audio").playbackRate=this.speed;
+  }
+  _scheduleAudioSettingsSave(immediate=false){
+    this._eqEditPending=true;clearTimeout(this._eqSaveTimer);
+    if(immediate){this._saveAudioSettings();return;}
+    this._eqSaveTimer=setTimeout(()=>this._saveAudioSettings(),400);
+  }
+  async _saveAudioSettings(){
+    clearTimeout(this._eqSaveTimer);this._eqSaveTimer=null;
+    const settings=this._audioSettings();
+    try{
+      await this.command("audio_settings",settings);
+      this._eqRemoteSignature=JSON.stringify(settings);
+    }catch(error){this._toast("Không lưu được cấu hình âm thanh: "+this.message(error),true);}
+    finally{
+      if(JSON.stringify(settings)===JSON.stringify(this._audioSettings())){
+        this._eqEditPending=false;
+        if(this._mounted)this.refresh(false);
+      }
+    }
+  }
   _animate(timestamp=0){
     if(!this.isConnected || !this._mounted)return;
     this._raf=requestAnimationFrame(t=>this._animate(t));

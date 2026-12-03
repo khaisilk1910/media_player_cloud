@@ -111,6 +111,10 @@ async def ws_command(hass, connection, msg):
             if source_id not in manager.sources:
                 raise SourceError("SOURCE_NOT_FOUND", "Không có nguồn cần quét lại.")
             manager._spawn(manager.sync_source(source_id), "media_player_cloud_manual_scan")
+        elif action == "cancel_pending_play":
+            result = manager.cancel_pending_play()
+        elif action == "audio_settings":
+            result = manager.update_audio_settings(data)
         elif action == "favorite":
             manager.favorite(str(data.get("track_id", "")), bool(data.get("favorite", False)))
         elif action == "track_url":
