@@ -407,7 +407,7 @@ class ArtworkResolver:
             async with self.manager.session.get(
                 "https://musicbrainz.org/ws/2/recording/",
                 params={"query": query, "fmt": "json", "limit": "12"},
-                headers={"User-Agent": "MediaPlayerCloud/0.10.0 (https://github.com/khaisilk1910/media_player_cloud)",
+                headers={"User-Agent": "MediaPlayerCloud/0.11.0 (https://github.com/khaisilk1910/media_player_cloud)",
                          "Accept": "application/json"},
                 timeout=ClientTimeout(total=15), allow_redirects=False) as response:
                 if response.status != 200:

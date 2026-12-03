@@ -53,7 +53,12 @@ class CloudManager:
         self._unsub_speaker_states = None
         self._speaker_notification_handle = None
         self.current_track_id = ""
+        self.last_played_track_id = ""
         self.queue = []
+        self._transport_generation = 0
+        self._speaker_end_task = None
+        self._ended_guard_track = ""
+        self._ended_guard_until = 0.0
         self.playing = False
         self.stopped = True
         self.secret = secrets.token_hex(32)
@@ -99,6 +104,11 @@ class CloudManager:
         self.browser_volume = min(1.0, max(0.0, float(saved.get("browser_volume", 0.85))))
         self.browser_muted = bool(saved.get("browser_muted", False))
         self.current_track_id = saved.get("current_track_id", "")
+        self.last_played_track_id = saved.get("last_played_track_id", self.current_track_id)
+        queue = saved.get("queue", [])
+        self.queue = [x for x in queue if isinstance(x, str) and x in self.tracks] if isinstance(queue, list) else []
+        if not self.queue and self.current_track_id in self.tracks:
+            self.queue = self.ordered_queue()
         self.position = max(0.0, float(saved.get("position", 0) or 0))
         self.shuffle = bool(saved.get("shuffle", False))
         self.repeat = saved.get("repeat", "off") if saved.get("repeat") in ("off", "one", "all") else "off"
@@ -130,6 +140,7 @@ class CloudManager:
         task = self.hass.async_create_background_task(coro, name)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def async_stop(self):
         self._stopping = True
@@ -140,6 +151,8 @@ class CloudManager:
         if self._speaker_notification_handle:
             self._speaker_notification_handle.cancel()
             self._speaker_notification_handle = None
+        if self._speaker_end_task and not self._speaker_end_task.done():
+            self._speaker_end_task.cancel()
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
@@ -150,6 +163,8 @@ class CloudManager:
         return {"sources": list(self.sources.values()), "tracks": list(self.tracks.values()),
                 "secret": self.secret, "selected_output": self.selected_output,
                 "current_track_id": self.current_track_id,
+                "last_played_track_id": self.last_played_track_id,
+                "queue": self.queue if len(self.queue) <= 500 else [],
                 "selected_outputs": self.selected_outputs, "grouped": self.grouped,
                 "position": self.position, "shuffle": self.shuffle, "repeat": self.repeat,
                 "browser_volume": self.browser_volume, "browser_muted": self.browser_muted}
@@ -180,6 +195,16 @@ class CloudManager:
         new_state = event.data.get("new_state")
         if new_state is None:
             return
+        previous = event.data.get("old_state")
+        # Cast/DLNA sends media-player states, not HTMLMediaElement.ended.
+        natural_end = (self.playback_mode == "speakers"
+            and entity_id == self.selected_output and previous is not None
+            and previous.state == "playing" and new_state.state in ("idle", "off")
+            and self.playing and not self.stopped and not self._play_lock.locked())
+        if natural_end and (self._speaker_end_task is None or self._speaker_end_task.done()):
+            self._speaker_end_task = self._spawn(
+                self._confirm_speaker_end(entity_id, self.current_track_id, self._transport_generation),
+                "media_player_cloud_speaker_end")
         states = [self.hass.states.get(x) for x in self.selected_outputs]
         playing = any(s is not None and s.state == "playing" for s in states)
         known = any(s is not None and s.state in ("playing", "paused", "idle", "off") for s in states)
@@ -193,6 +218,25 @@ class CloudManager:
         # delaying command-driven updates, which call notify() immediately.
         if self._speaker_notification_handle is None and not self._stopping:
             self._speaker_notification_handle = self.hass.loop.call_later(0.25, self._flush_speaker_notification)
+
+    async def _confirm_speaker_end(self, entity_id, track_id, generation):
+        """Avoid mistaking buffering or a deliberate stop for natural completion."""
+        await asyncio.sleep(1.1)
+        if (self._stopping or self.stopped or self._transport_generation != generation
+                or self.current_track_id != track_id or self.playback_mode != "speakers"
+                or self.selected_output != entity_id):
+            return
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state not in ("idle", "off"):
+            return
+        # The receiver went idle before we confirmed the end, so restore the
+        # transient playing flag solely for the idempotent ended handler.
+        self.playing = True
+        try:
+            await self.control("ended", expected_track_id=track_id)
+        except Exception:
+            _LOGGER.exception("Unable to advance completed track %s", track_id)
+            self._set_state(playing=False, position=0, stopped=True)
 
     @callback
     def _flush_speaker_notification(self):
@@ -367,7 +411,8 @@ class CloudManager:
                 path = path.rpartition("/")[0]
         return [{"source_id": s, "path": path, "name": path.rsplit("/", 1)[-1]} for s, path in sorted(found)]
 
-    def library(self, *, q="", source_id="", folder="", favorites=False, offset=0, limit=100):
+    def library(self, *, q="", source_id="", folder="", favorites=False, offset=0, limit=100, focus_track_id=""):
+        """Return the page containing the active track when requested."""
         search = q.strip().casefold()
         matches = []
         for t in self.tracks.values():
@@ -381,7 +426,13 @@ class CloudManager:
                 continue
             matches.append(t)
         matches.sort(key=lambda t: (t["source_id"], t.get("folder", "").casefold(), t["title"].casefold()))
-        return {"total": len(matches), "items": [self.public_track(t) for t in matches[offset:offset + limit]]}
+        if focus_track_id and offset == 0:
+            for idx, track in enumerate(matches):
+                if track["id"] == focus_track_id:
+                    offset = idx // limit * limit
+                    break
+        return {"total": len(matches), "offset": offset,
+                "items": [self.public_track(t) for t in matches[offset:offset + limit]]}
 
     def ordered_queue(self, *, q="", source_id="", folder="", favorites=False):
         """Build a complete server-side queue, not just the visible UI page."""
@@ -466,6 +517,11 @@ class CloudManager:
             self.position = self._current_position()
         if track_id is not None:
             self.current_track_id = track_id
+            if track_id:
+                self.last_played_track_id = track_id
+            self._transport_generation += 1
+        if stopped is True:
+            self._transport_generation += 1
         if outputs is not None:
             self.selected_outputs = list(outputs)
             self.selected_output = outputs[0] if outputs else ""
@@ -572,17 +628,33 @@ class CloudManager:
             self.save()
             self.notify()
             return
+        if action == "resume" and (self.stopped or not self.current_track_id):
+            track_id = self.current_track_id if self.current_track_id in self.tracks else self.last_played_track_id
+            if track_id not in self.tracks:
+                raise SourceError("QUEUE_EMPTY", "Không có bài hát cuối để phát lại.")
+            await self.play(track_id, queue=self.queue or self.ordered_queue(),
+                            outputs=list(self.selected_outputs), grouped=self.grouped)
+            return
         if action in ("next", "previous", "ended"):
             async with self._queue_lock:
                 if action == "ended" and expected_track_id != self.current_track_id:
                     return  # Ignore duplicate ended events from multiple open browsers.
                 if action == "ended" and not self.playing:
                     return
+                if action == "ended" and self.repeat == "one":
+                    # Sending play_media is essential for ended Cast/DLNA streams.
+                    if (self._ended_guard_track == self.current_track_id
+                            and time.monotonic() < self._ended_guard_until):
+                        return
+                    self._ended_guard_track = self.current_track_id
+                    self._ended_guard_until = time.monotonic() + 2.5
+                    await self.play(self.current_track_id, queue=self.queue or self.ordered_queue(),
+                                    outputs=list(self.selected_outputs), grouped=self.grouped)
+                    return
+                if not self.queue or self.current_track_id not in self.queue:
+                    self.queue = self.ordered_queue()
                 if not self.queue or self.current_track_id not in self.queue:
                     raise SourceError("QUEUE_EMPTY", "Chưa có danh sách đang phát.")
-                if action == "ended" and self.repeat == "one":
-                    self._set_state(playing=True, position=0, stopped=False)
-                    return
                 idx = self.queue.index(self.current_track_id)
                 if action == "ended" and idx == len(self.queue) - 1 and self.repeat == "off":
                     self._set_state(playing=False, position=0, stopped=True)
@@ -670,8 +742,10 @@ class CloudManager:
                 playing = self.playing
         else:
             playing = self.playing
+        last_track = self.tracks.get(self.last_played_track_id)
         return {"sources": self.public_sources(), "outputs": self.outputs,
                 "current_track": self.public_track(now_track) if now_track else None,
+                "last_played_track": self.public_track(last_track) if last_track else None,
                 "selected_output": self.selected_output, "selected_outputs": self.selected_outputs,
                 "playback_mode": self.playback_mode, "grouped": self.grouped,
                 "position": self._current_position(), "position_updated_at": time.time(),
@@ -681,4 +755,4 @@ class CloudManager:
                 "revision": self.revision, "catalog_revision": self.catalog_revision,
                 "playback_error": self.last_playback_error,
                 "total_tracks": len(self.tracks), "folders": self.folders(),
-                "version": "0.10.0"}
+                "version": "0.11.0"}

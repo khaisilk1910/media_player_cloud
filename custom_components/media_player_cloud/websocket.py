@@ -68,13 +68,15 @@ def ws_subscribe(hass, connection, msg):
                                   vol.Optional("folder", default=""): str,
                                   vol.Optional("favorites", default=False): bool,
                                   vol.Optional("offset", default=0): vol.All(vol.Coerce(int), vol.Range(min=0)),
-                                  vol.Optional("limit", default=100): vol.All(vol.Coerce(int), vol.Range(min=1, max=300))})
+                                  vol.Optional("limit", default=100): vol.All(vol.Coerce(int), vol.Range(min=1, max=300)),
+                                  vol.Optional("focus_track_id", default=""): str})
 @websocket_api.async_response
 async def ws_library(hass, connection, msg):
     try:
         manager = manager_for(hass, msg)
         connection.send_result(msg["id"], manager.library(q=msg["q"], source_id=msg["source_id"],
-                          folder=msg["folder"], favorites=msg["favorites"], offset=msg["offset"], limit=msg["limit"]))
+                          folder=msg["folder"], favorites=msg["favorites"], offset=msg["offset"],
+                          limit=msg["limit"], focus_track_id=msg["focus_track_id"]))
     except SourceError as ex:
         connection.send_error(msg["id"], ex.code, str(ex))
 

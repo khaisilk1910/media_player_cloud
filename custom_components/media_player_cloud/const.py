@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 DOMAIN = "media_player_cloud"
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 PLATFORMS = ["media_player"]
 DEFAULT_SCAN_MINUTES = 30
 MIN_SCAN_MINUTES = 5

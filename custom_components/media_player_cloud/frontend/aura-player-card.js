@@ -1,5 +1,5 @@
 /* AURA Player — native Lovelace Custom Card. No CDN, no external JS dependencies. */
-const AURA_VERSION = "0.10.0";
+const AURA_VERSION = "0.11.0";
 const AURA_EQ_FREQS = [60, 230, 910, 3600, 14000];
 const AURA_PRESETS = {
   flat: [0,0,0,0,0], bass: [7,4,0,-1,1], vocal: [-2,1,5,4,1],
@@ -29,7 +29,13 @@ function auraDefaultCover(track) {
   for (let i = 0; i < key.length; i++) hash = (Math.imul(hash, 31) + key.charCodeAt(i)) >>> 0;
   return AURA_DEFAULT_COVERS[hash % AURA_DEFAULT_COVERS.length];
 }
-const AURA_VIZ = ["Dải tần đối xứng", "Sóng lụa", "Vòng năng lượng", "Ma trận LED", "Dao động kế", "Tinh vân", "Núi Synthwave", "Plasma", "Cánh hoa", "Thanh phổ tối giản"];
+const AURA_VIZ = [
+  "Dải tần đối xứng", "Sóng lụa", "Vòng năng lượng", "Ma trận LED", "Dao động kế",
+  "Tinh vân", "Núi Synthwave", "Plasma", "Cánh hoa", "Thanh phổ tối giản",
+  "Lăng kính ánh sáng", "Xoắn kép Harmonic", "Quỹ đạo lượng tử", "Thành phố Neon",
+  "Cực quang lỏng", "Đường hầm Photon", "Vũ trụ bụi sao", "Mưa Laser",
+  "Pha lê sắc màu", "Sóng vô cực"
+];
 const escapeHTML = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const durationText = (n) => Number.isFinite(n) && n >= 0 ? `${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,"0")}` : "--:--";
 const dateText = (n) => n ? new Date(n*1000).toLocaleString("vi-VN") : "Chưa quét";
@@ -237,7 +243,7 @@ class AuraPlayerCard extends HTMLElement {
   constructor(){
     super(); this.attachShadow({mode:"open"}); this._config = {}; this._hass = null; this._mounted = false;
     this.sources=[]; this.outputs=[]; this.folders=[]; this.tracks=[]; this.total=0; this.source=""; this.folder="";
-    this.q=""; this.favorites=false; this.offset=0; this.limit=120; this.tab="library"; this.output="browser";
+    this.q=""; this.favorites=false; this.offset=0; this.pageStart=0; this.limit=120; this._pendingFocusTrackId=""; this.tab="library"; this.output="browser";
     this.selectedOutputs=[];this.grouped=false;this._selectionDirty=false;
     this._sessionMode="browser";this._sessionRevision=-1;this._catalogRevision=-1;
     this._subscribePending=false;this._unsubscribe=null;this._loadedBrowserTrackId="";
@@ -245,9 +251,12 @@ class AuraPlayerCard extends HTMLElement {
     this._coverIdentity="";this._coverToken=0;this._failedCoverUrls=new Set();
     this._volumeTimer=null;this._volumePendingUntil=0;this._volumeSentKey="";
     this.monitorCtx=null;this.monitorSource=null;this.monitorAnalyser=null;this.monitorGain=null;
-    this.monitorTrackId="";this._monitorLoading="";this._monitorSerial=0;this._monitorBlocked=false;
-    this.current=null; this.isPlaying=false; this.shuffle=false; this.repeat="off";
-    this.eq=[0,0,0,0,0]; this.preamp=0; this.balance=0; this.compression=false; this.viz=0; this.modal=null; this.loading=false; this.err="";
+    this.monitorTrackId="";this._monitorLoading="";this._monitorSerial=0;this._monitorBlocked=false;this._fftSignalDetected=false;
+    this.current=null; this.lastPlayed=null; this.isPlaying=false; this.shuffle=false; this.repeat="off";
+    this.eq=[0,0,0,0,0]; this.preamp=0; this.balance=0; this.compression=false; this.viz=0; this.modal=null;
+    try {const savedViz=Number(window.localStorage.getItem("aura-player-viz"));
+      if(Number.isInteger(savedViz)&&savedViz>=0&&savedViz<AURA_VIZ.length)this.viz=savedViz;
+    }catch{/* Local storage may be disabled in privacy mode. */} this.loading=false; this.err="";
     this.audioCtx=null; this.filters=[]; this.analyser=null; this.audioSource=null; this._timer=null; this._raf=0; this._eventsBound=false;
   }
   setConfig(config){
@@ -298,8 +307,11 @@ class AuraPlayerCard extends HTMLElement {
     // The analyser streams a separate silent copy only while this dashboard is visible.
     this._visibilityHandler=()=>{
       if(document.hidden){this.$("monitorAudio")?.pause();}
-      else if(this._lastRemoteStatus?.playback_mode==="speakers"&&this.monitorCtx){
-        this._syncMonitorAudio(this._lastRemoteStatus);
+      else{
+        this.refresh(false);
+        if(this._lastRemoteStatus?.playback_mode==="speakers"&&this.isPlaying)
+          this._syncMonitorAudio(this._lastRemoteStatus);
+        this._focusCurrentTrack();
       }
     };
     document.addEventListener("visibilitychange",this._visibilityHandler);
@@ -377,6 +389,8 @@ class AuraPlayerCard extends HTMLElement {
     const oldTrack=this.current?.id;
     const oldCover=this.current?.cover_url||"";
     this.current=s.current_track||null;
+    this.lastPlayed=s.last_played_track||null;
+    if(this.current?.id&&(first||oldTrack!==this.current.id))this._pendingFocusTrackId=this.current.id;
     const coverChanged=oldCover!==(this.current?.cover_url||"");
     if(coverChanged&&this.current){
       // Status push can deliver artwork before the next library-page fetch.
@@ -390,6 +404,7 @@ class AuraPlayerCard extends HTMLElement {
     this._drawStatus(catalogChanged);
     if(oldTrack!==this.current?.id||coverChanged)this._drawTracks();
     if(oldTrack!==this.current?.id||coverChanged||sessionChanged)this._updatePlayback();
+    if(this._pendingFocusTrackId)this._focusCurrentTrack();
     this._updatePlaybackTime();
     if(catalogChanged||forceList)this.loadLibrary(true);
     // A browser session is a shared transport; each browser streams its own copy.
@@ -399,13 +414,40 @@ class AuraPlayerCard extends HTMLElement {
     if(s.playback_error&&!this._lastPlaybackErrorShown){this._lastPlaybackErrorShown=s.playback_error;this._toast("Một số loa gặp lỗi: "+s.playback_error,true);}
     if(!s.playback_error)this._lastPlaybackErrorShown="";
   }
-  async loadLibrary(reset=false){
+  async loadLibrary(reset=false,direction="next"){
     if(this.loading)return;
-    if(reset){this.offset=0;this.tracks=[];}
+    const focusId=reset?(this._pendingFocusTrackId||this.current?.id||this.lastPlayed?.id||""):"";
+    if(reset){this.offset=0;this.pageStart=0;this.tracks=[];}
+    if(direction==="previous"&&this.pageStart===0)return;
+    const requestOffset=direction==="previous"?Math.max(0,this.pageStart-this.limit):this.offset;
     this.loading=true;this._drawTracks();
-    try{const result=await this.api("library",{source_id:this.source,folder:this.folder,q:this.q,favorites:this.favorites,offset:this.offset,limit:this.limit});
-      this.total=result.total||0;this.tracks=reset?result.items:[...this.tracks,...result.items];this.offset=this.tracks.length;
-    }catch(e){this._toast(this.message(e),true);}finally{this.loading=false;this._drawTracks();}
+    try{
+      const result=await this.api("library",{source_id:this.source,folder:this.folder,q:this.q,
+        favorites:this.favorites,offset:requestOffset,limit:this.limit,focus_track_id:focusId});
+      this.total=result.total||0;
+      const actualOffset=Number(result.offset??requestOffset);
+      if(reset){this.tracks=result.items;this.pageStart=actualOffset;this.offset=actualOffset+result.items.length;}
+      else if(direction==="previous"){
+        this._scrollRestoreHeight=this.$("tracklist").scrollHeight;
+        this.tracks=[...result.items,...this.tracks];this.pageStart=actualOffset;
+      }else{this.tracks=[...this.tracks,...result.items];this.offset=actualOffset+result.items.length;}
+    }catch(e){this._toast(this.message(e),true);}
+    finally{
+      this.loading=false;this._drawTracks();
+      if(focusId)this._focusCurrentTrack();
+    }
+  }
+  _focusCurrentTrack(){
+    if(this.tab!=="library")return false;
+    const id=this._pendingFocusTrackId||this.current?.id;
+    if(!id)return false;
+    const list=this.$("tracklist");
+    const item=Array.from(list?.querySelectorAll(".songrow")||[]).find(el=>el.dataset.track===id);
+    if(!item||!list?.clientHeight)return false;
+    const listRect=list.getBoundingClientRect(),rowRect=item.getBoundingClientRect();
+    list.scrollTop+=rowRect.top-listRect.top-list.clientHeight*.32+rowRect.height*.5;
+    this._pendingFocusTrackId="";
+    return true;
   }
   message(e){return String(e?.message||e||"Không rõ lỗi").replace(/^.*?\[.*?\]:\s*/,"");}
   _toast(msg,bad=false){const el=this.$("toast");if(!el)return;el.textContent=msg;el.style.color=bad?"#ffaaaa":"#f8d67b";clearTimeout(this._toastTimeout);this._toastTimeout=setTimeout(()=>{if(el)el.textContent="";},6000);}
@@ -442,7 +484,7 @@ class AuraPlayerCard extends HTMLElement {
           <div class="cover-stage"><div class="halo"></div><div id="vinyl" class="vinyl"><div id="art" class="fallback-cover">♫</div><div class="spindle"></div></div></div>
           <div class="songinfo"><div style="min-width:0"><div class="eyebrow" id="badge">AURA CLOUD MUSIC</div><div id="songtitle" class="songtitle">Không có bài hát</div><div id="artist" class="artist">Thêm nguồn nhạc để bắt đầu</div></div><button class="iconbtn" data-action="favorite" id="favorite" title="Yêu thích">♡</button></div>
           </div>
-          <div class="visual" id="visualWrap"><div class="flex vhead"><span id="vizcaption">✦ SÓNG ÂM THỜI GIAN THỰC</span><button type="button" class="viz-live-toggle" id="vizunlock" data-action="viz-live" hidden>Bật sóng realtime</button><select class="select" id="viz">${AURA_VIZ.map((n,i)=>`<option value="${i}">${String(i+1).padStart(2,"0")}. ${escapeHTML(n)}</option>`).join("")}</select></div><canvas id="canvas" aria-label="Hiệu ứng âm nhạc"></canvas></div>
+          <div class="visual" id="visualWrap"><div class="flex vhead"><span id="vizcaption">✦ SÓNG ÂM THỜI GIAN THỰC</span><button type="button" class="viz-live-toggle" id="vizunlock" data-action="viz-live" hidden>Bật sóng realtime</button><select class="select" id="viz" title="Chọn trong 20 hiệu ứng sóng âm"><optgroup label="10 mẫu AURA cổ điển">${AURA_VIZ.slice(0,10).map((n,i)=>`<option value="${i}">${String(i+1).padStart(2,"0")}. ${escapeHTML(n)}</option>`).join("")}</optgroup><optgroup label="10 mẫu AURA mới · Modern">${AURA_VIZ.slice(10).map((n,i)=>`<option value="${i+10}">${String(i+11).padStart(2,"0")}. ${escapeHTML(n)}</option>`).join("")}</optgroup></select></div><canvas id="canvas" aria-label="Hiệu ứng âm nhạc"></canvas></div>
           <div class="progress"><input id="seek" class="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Tua bài hát"><div class="time"><span id="time">0:00</span><span id="duration">--:--</span></div></div>
           <div class="transport"><button class="iconbtn" id="shuffle" data-action="shuffle" title="Trộn bài">⤨</button><button class="iconbtn" data-action="previous" title="Bài trước">⏮</button><button class="iconbtn" data-action="rewind" title="Lùi 10 giây">↶</button><button id="play" class="primary" data-action="toggle" title="Phát / tạm dừng">▶</button><button class="iconbtn" data-action="stop" title="Dừng phát trên tất cả loa đã chọn">■</button><button class="iconbtn" data-action="forward" title="Tới 10 giây">↷</button><button class="iconbtn" data-action="next" title="Bài tiếp">⏭</button><button class="iconbtn" id="repeat" data-action="repeat" title="Lặp lại">⇄</button></div>
           <div class="soundbar"><div class="volume"><button type="button" class="volume-btn" id="mute" data-action="mute" title="Tắt / bật âm thanh" aria-label="Mute">◖))</button><input id="volume" type="range" min="0" max="100" value="85" aria-label="Âm lượng"><span class="smallmeta" id="volumeValue">85%</span></div><div class="speed">Tốc độ <select class="select" id="speed"><option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="1" selected>1.0x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></div></div>
@@ -451,7 +493,7 @@ class AuraPlayerCard extends HTMLElement {
         <section class="panel" id="panel-library"><div class="bar"><input id="search" class="field" placeholder="Tìm bài hát, nghệ sĩ..." aria-label="Tìm nhạc"><button class="btn gold" data-action="add">＋ Nguồn</button></div>
           <div class="bar"><select id="source" class="select" style="flex:1;min-width:0"><option value="">Tất cả nguồn</option></select><select id="folder" class="select" style="flex:1;min-width:0"><option value="">Tất cả thư mục</option></select></div>
           <div class="bar"><button class="filter active" data-action="all">Tất cả</button><button class="filter" data-action="favorites">♡ Yêu thích</button><span class="smallmeta" id="count" style="margin-left:auto">0 bài hát</span></div>
-          <div id="tracklist" class="tracklist" role="list"><div class="empty">Đang tải thư viện…</div></div><button id="loadmore" class="btn" data-action="more" style="width:100%;margin-top:9px" hidden>Hiển thị thêm</button></section>
+          <button id="loadprevious" class="mini" data-action="previous-page" style="width:100%;margin-bottom:6px" hidden>↑ Hiển thị các bài trước</button><div id="tracklist" class="tracklist" role="list"><div class="empty">Đang tải thư viện…</div></div><button id="loadmore" class="btn" data-action="more" style="width:100%;margin-top:9px" hidden>Hiển thị thêm</button></section>
         <section class="panel" id="panel-sources" hidden><div class="source-head"><b class="panel-label">QUẢN LÝ NGUỒN NHẠC</b><button class="btn gold" data-action="add">＋ Thêm</button></div><div id="sourcelist" class="sourcelist"></div></section>
         <section class="panel" id="panel-lyrics" hidden><div class="lyric-empty">♪<div style="font-size:14px;color:#eee;margin:12px 0 6px">Lời bài hát</div>Thư viện cloud hiện đọc tên tệp và thư mục.<br>Đồng bộ lời LRC chưa được hỗ trợ trong bản này.</div></section>
         <section class="panel" id="panel-eq" hidden><div class="source-head"><b class="panel-label">EQUALIZER · 5 BAND</b><button class="mini" data-action="reset-eq">Đặt lại 0 dB</button></div>
@@ -475,6 +517,7 @@ class AuraPlayerCard extends HTMLElement {
       </div>`;
     this._setTheme(this._themeChoice());
     this._applyResponsiveLayout(this.getBoundingClientRect().width);
+    this.$("viz").value=String(this.viz);
     this._bindEvents();this._drawStatus();this._drawTracks();this._updatePlayback();
   }
   _bindEvents(){
@@ -547,7 +590,12 @@ class AuraPlayerCard extends HTMLElement {
       return `<div class="songrow ${playing?"now":""}" role="listitem" data-track="${escapeHTML(t.id)}" tabindex="0" title="Phát ${escapeHTML(t.title)}"><div class="trackmain"><div class="thumbnail"><img loading="lazy" class="thumbnail" src="${escapeHTML(t.cover_url||auraDefaultCover(t))}" data-default-cover="${escapeHTML(auraDefaultCover(t))}" alt="Bìa ${escapeHTML(t.title)}"></div><div class="tracktext"><div class="trackname">${escapeHTML(t.title)}</div><div class="trackartist">${escapeHTML(t.artist)} · ${escapeHTML(t.folder||"Thư mục gốc")}</div></div></div><div class="songactions"><button class="download" data-download="${escapeHTML(t.id)}" title="Tải về: ${escapeHTML(t.name||t.title)}" aria-label="Download ${escapeHTML(t.title)}">⤓</button><button class="favorite ${t.favorite?"on":""}" data-fav="${escapeHTML(t.id)}" title="Yêu thích">${t.favorite?"♥":"♡"}</button></div></div>`;
     }).join(""):this.loading?`<div class="empty">Đang tải thư viện…</div>`:`<div class="empty">${this.sources.length?"Không có bài hát phù hợp trong bộ lọc.":"Chưa có nguồn nhạc. Nhấn + Nguồn để thêm."}</div>`;
     this.$("tracklist").scrollTop=oldScrollTop;
-    this.$("loadmore").hidden=!!this.loading||this.tracks.length>=this.total;
+    if(this._scrollRestoreHeight!==undefined){
+      this.$("tracklist").scrollTop+=this.$("tracklist").scrollHeight-this._scrollRestoreHeight;
+      this._scrollRestoreHeight=undefined;
+    }
+    this.$("loadprevious").hidden=!!this.loading||this.pageStart<=0;
+    this.$("loadmore").hidden=!!this.loading||this.offset>=this.total;
     this.shadowRoot.querySelectorAll(".filter").forEach(el=>el.classList.toggle("active",el.dataset.action===(this.favorites?"favorites":"all")));
   }
   _setCoverArt(track){
@@ -622,8 +670,11 @@ class AuraPlayerCard extends HTMLElement {
     this.$("favorite").classList.toggle("active",!!t?.favorite);
     this._renderVisualizerStatus();
     this.$("speed").disabled=this._sessionMode!=="browser";
-    this.$("shuffle").classList.toggle("active",this.shuffle);this.$("repeat").classList.toggle("active",this.repeat!=="off");
-    this.$("repeat").title=`Lặp lại: ${this.repeat}`;
+    this.$("shuffle").classList.toggle("active",this.shuffle);
+    const repeatButton=this.$("repeat");repeatButton.classList.toggle("active",this.repeat!=="off");
+    repeatButton.textContent={off:"⇄",one:"↺₁",all:"⇄∞"}[this.repeat]||"⇄";
+    repeatButton.setAttribute("aria-label",{off:"Lặp: Tắt",one:"Lặp: Một bài",all:"Lặp: Tất cả"}[this.repeat]||"Lặp: Tắt");
+    repeatButton.title={off:"Lặp: Tắt · nhấn để lặp một bài",one:"Lặp: 1 bài · nhấn để lặp tất cả",all:"Lặp: Tất cả · nhấn để tắt"}[this.repeat];
   }
   _updateOutputVolume(){
     if(!this._mounted)return;
@@ -764,8 +815,12 @@ class AuraPlayerCard extends HTMLElement {
     }catch(e){this._toast(`Không phát được: ${this.message(e)}`,true);await this.refresh(false);}
   }
   async _toggle(){
-    if(this._selectionDirty){await this._playTrack(this.current||this.tracks[0]);return;}
-    if(!this.current){if(this.tracks.length)await this._playTrack(this.tracks[0]);else this._toast("Thư viện chưa có bài nhạc",true);return;}
+    if(this._selectionDirty){await this._playTrack(this.current||this.lastPlayed||this.tracks[0]);return;}
+    if(!this.current){
+      const track=this.lastPlayed||this.tracks[0];
+      if(track){await this._playTrack(track);return;}
+      this._toast("Thư viện chưa có bài nhạc",true);return;
+    }
     try{
       if(!this.isPlaying&&this.backend?.stopped){await this._playTrack(this.current);return;}
       await this.command("control",{control:this.isPlaying?"pause":"resume"});
@@ -821,7 +876,7 @@ class AuraPlayerCard extends HTMLElement {
     const fav=e.target.closest("[data-fav]");if(fav){e.stopPropagation();this._setFavorite(fav.dataset.fav);return;}
     const source=e.target.closest("[data-saction]");if(source){this._sourceAction(source.dataset.saction,source.dataset.source);return;}
     const track=e.target.closest("[data-track]");if(track){this._playTrack(this.tracks.find(t=>t.id===track.dataset.track));return;}
-    const tab=e.target.closest("[data-tab]");if(tab){this.tab=tab.dataset.tab;this.shadowRoot.querySelectorAll(".tab").forEach(el=>el.classList.toggle("on",el===tab));this.shadowRoot.querySelectorAll(".panel").forEach(el=>el.hidden=el.id!==`panel-${this.tab}`);return;}
+    const tab=e.target.closest("[data-tab]");if(tab){this.tab=tab.dataset.tab;this.shadowRoot.querySelectorAll(".tab").forEach(el=>el.classList.toggle("on",el===tab));this.shadowRoot.querySelectorAll(".panel").forEach(el=>el.hidden=el.id!==`panel-${this.tab}`);if(this.tab==="library")this._focusCurrentTrack();return;}
     const preset=e.target.closest("[data-preset]");if(preset){this._setEQ(AURA_PRESETS[preset.dataset.preset]);return;}
     const b=e.target.closest("[data-action]");if(!b)return;
     switch(b.dataset.action){
@@ -833,6 +888,7 @@ class AuraPlayerCard extends HTMLElement {
       case "mute":this._toggleMute();break;
       case "close-modal":this.$("modalback").hidden=true;break;
       case "more":this.loadLibrary();break;
+      case "previous-page":this.loadLibrary(false,"previous");break;
       case "all":this.favorites=false;this.loadLibrary(true);break;
       case "favorites":this.favorites=true;this.loadLibrary(true);break;
       case "toggle":this._toggle();break;
@@ -840,7 +896,7 @@ class AuraPlayerCard extends HTMLElement {
       case "stop":this.command("control",{control:"stop"}).then(()=>this.refresh(false)).catch(e=>this._toast(this.message(e),true));break;
       case "rewind":this._control("rewind");break;case "forward":this._control("forward");break;
       case "shuffle":this.command("control",{control:"shuffle",value:!this.shuffle}).catch(e=>this._toast(this.message(e),true));break;
-      case "repeat":this.command("control",{control:"repeat",value:{off:"all",all:"one",one:"off"}[this.repeat]}).catch(e=>this._toast(this.message(e),true));break;
+      case "repeat":this.command("control",{control:"repeat",value:{off:"one",one:"all",all:"off"}[this.repeat]}).catch(e=>this._toast(this.message(e),true));break;
       case "favorite":if(this.current)this._setFavorite(this.current.id);break;
       case "reset-eq":this._setEQ(AURA_PRESETS.flat);break;
     }
@@ -893,7 +949,10 @@ class AuraPlayerCard extends HTMLElement {
     }
     if(e.target.id==="source"){this.source=e.target.value;this.folder="";this._drawStatus(true);this.loadLibrary(true);}
     if(e.target.id==="folder"){this.folder=e.target.value;this.loadLibrary(true);}
-    if(e.target.id==="viz")this.viz=Number(e.target.value);
+    if(e.target.id==="viz"){
+      this.viz=Math.max(0,Math.min(AURA_VIZ.length-1,Number(e.target.value)||0));
+      try{window.localStorage.setItem("aura-player-viz",String(this.viz));}catch{/* Optional preference. */}
+    }
     if(e.target.id==="speed")this.$("audio").playbackRate=Number(e.target.value);
     if(e.target.id==="seek")this._control("seek",e.target.value);
     if(e.target.id==="volume")this._scheduleVolumeSend(true);
@@ -948,6 +1007,11 @@ class AuraPlayerCard extends HTMLElement {
     try{
       const media=this.$("monitorAudio");
       this.monitorCtx=new (window.AudioContext||window.webkitAudioContext)();
+      this.monitorCtx.onstatechange=()=>{
+        this._renderVisualizerStatus();
+        if(this.monitorCtx?.state==="running"&&this._lastRemoteStatus?.playing&&this._mounted)
+          this._syncMonitorAudio(this._lastRemoteStatus);
+      };
       this.monitorSource=this.monitorCtx.createMediaElementSource(media);
       this.monitorAnalyser=this.monitorCtx.createAnalyser();
       this.monitorAnalyser.fftSize=512;this.monitorAnalyser.smoothingTimeConstant=.76;
@@ -962,9 +1026,9 @@ class AuraPlayerCard extends HTMLElement {
     if(!this._mounted)return;
     const liveBrowser=this._sessionMode==="browser"&&this.isPlaying&&this.audioCtx?.state==="running";
     const liveRemote=this._sessionMode==="speakers"&&this.isPlaying&&this.monitorCtx?.state==="running"&&this.monitorTrackId===this.current?.id&&!this.$("monitorAudio")?.paused;
-    const active=liveBrowser||liveRemote;
+    const active=(liveBrowser||liveRemote)&&this._fftSignalDetected;
     this.$("vizcaption").textContent=active?"✦ REALTIME · AUDIO FFT":
-      (this.isPlaying?"✦ CHƯA CÓ DỮ LIỆU AUDIO THỰC":"✦ CHƯA PHÁT NHẠC");
+      (this.isPlaying?"✦ ĐANG PHÁT · HIỆU ỨNG DỰ PHÒNG (KHÔNG PHẢI FFT)":"✦ CHƯA PHÁT NHẠC");
     const btn=this.$("vizunlock");if(btn)btn.hidden=!this.isPlaying||this._sessionMode!=="speakers"||active;
   }
   _resyncMonitorPosition(){
@@ -986,7 +1050,11 @@ class AuraPlayerCard extends HTMLElement {
     }
     const id=s.current_track.id;
     // Analyze on the client, never expose a fake waveform as real speaker data.
+    if(!this.monitorCtx)this._ensureMonitorGraph();
     if(!this.monitorCtx||this.monitorCtx.state!=="running"){
+      // The browser can block AudioContext resume without a user gesture.
+      // Keep the UI animated with an explicitly labelled visual fallback.
+      this.monitorCtx?.resume().catch(()=>{this._monitorBlocked=true;this._renderVisualizerStatus();});
       this._renderVisualizerStatus();return;
     }
     if(this.monitorTrackId!==id){
@@ -1049,7 +1117,7 @@ class AuraPlayerCard extends HTMLElement {
     if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);}
     const ctx=canvas.getContext("2d");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
     const f=new Uint8Array(128), t=new Uint8Array(128),now=timestamp/1000;
-    const activeAnalyser=this.isPlaying?(this._sessionMode==="browser" && this.audioCtx?.state==="running" ? this.analyser :
+    let activeAnalyser=this.isPlaying?(this._sessionMode==="browser" && this.audioCtx?.state==="running" ? this.analyser :
       this._sessionMode==="speakers" && this.monitorCtx?.state==="running" && this.monitorTrackId===this.current?.id && !this.$("monitorAudio")?.paused ? this.monitorAnalyser : null):null;
     t.fill(128);
     if(activeAnalyser){
@@ -1057,7 +1125,34 @@ class AuraPlayerCard extends HTMLElement {
       const rawT=new Uint8Array(activeAnalyser.fftSize);
       activeAnalyser.getByteFrequencyData(rawF);activeAnalyser.getByteTimeDomainData(rawT);
       // Downsample the waveform to 128 points and keep FFT bass bins intact.
-      for(let i=0;i<128;i++){f[i]=rawF[Math.min(rawF.length-1,i)]||0;t[i]=rawT[Math.min(rawT.length-1,Math.floor(i*rawT.length/128))]??128;}
+      let signal=false;
+      for(let i=0;i<128;i++){
+        f[i]=rawF[Math.min(rawF.length-1,i)]||0;
+        t[i]=rawT[Math.min(rawT.length-1,Math.floor(i*rawT.length/128))]??128;
+        if(f[i]>3||Math.abs(t[i]-128)>3)signal=true;
+      }
+      // Web Audio can legally output digital silence for inaccessible cross-origin audio.
+      // Always animate with a correctly identified fallback instead of freezing a canvas.
+      if(!signal)activeAnalyser=null;
+    }
+    const detected=!!activeAnalyser;
+    if(this._fftSignalDetected!==detected){this._fftSignalDetected=detected;this._renderVisualizerStatus();}
+    if(!activeAnalyser){
+      if(this.isPlaying){
+        // Deliberately NON-AUDIO simulated animation: never mislabel as FFT.
+        const seed=Array.from(String(this.current?.id||"aura")).reduce((x,c)=>(x*33+c.charCodeAt(0))>>>0,13);
+        for(let i=0;i<128;i++){
+          const band=i/128,beat=.5+.5*Math.sin(now*4.7+seed%19);
+          const ripple=Math.abs(Math.sin(now*(2.4+band*3)+i*.19+seed*.0001));
+          f[i]=Math.round(Math.max(4,Math.min(235,(28+beat*88+ripple*75)*(1-band*.74))));
+          t[i]=Math.round(128+Math.sin(i*.17+now*4.8)*Math.sin(i*.045-now*1.4)*66);
+        }
+      }else{
+        const pal=this._vizPalette||AURA_THEMES.gold;
+        ctx.strokeStyle=auraHexAlpha(pal.accent,.35);
+        ctx.beginPath();ctx.moveTo(0,height/2);ctx.lineTo(width,height/2);ctx.stroke();
+        this._updatePlaybackTime();return;
+      }
     }
     const energy=(start,end)=>{let x=0;for(let i=start;i<end;i++)x+=f[i];return x/((end-start)*255);};
     const bass=energy(0,12),mid=energy(12,36),treble=energy(36,90);
@@ -1076,7 +1171,189 @@ class AuraPlayerCard extends HTMLElement {
       case 6:{ctx.fillStyle=auraHexAlpha(amber,.53);arc(w/2,h*.32,21+bass*8,auraHexAlpha(amber,.53),true);for(let j=0;j<6;j++){ctx.beginPath();const y=h*.38+j*h*.115;ctx.moveTo(0,h);for(let i=0;i<=48;i++){const x=i/48*w,peak=(f[(i+j*7)%64]/255)*(16+j*3)*(.4+Math.abs(x/w-.5));ctx.lineTo(x,y-peak);}ctx.lineTo(w,h);ctx.fillStyle=auraHexAlpha(palette.bg,.3+j*.1);ctx.fill();ctx.strokeStyle=j===5?gold:auraHexAlpha(gold,.2+j*.1);ctx.stroke();}break;}
       case 7:{for(let layer=2;layer>=0;layer--){ctx.beginPath();for(let i=0;i<=96;i++){const a=i/96*Math.PI*2,r=h*(.23+layer*.06)+f[(i+layer*8)%70]/255*19+Math.sin(a*5+now*(1+layer))*(3+layer);const x=w/2+Math.cos(a)*r,y=h/2+Math.sin(a)*r;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.closePath();ctx.fillStyle=[auraHexAlpha(gold,.37),auraHexAlpha(gold,.19),auraHexAlpha(amber,.095)][layer];ctx.fill();ctx.strokeStyle=layer===0?cream:gold;ctx.lineWidth=1.4;ctx.stroke();}break;}
       case 8:{for(let ring=0;ring<3;ring++){ctx.save();ctx.translate(w/2,h/2);ctx.rotate(now*(ring%2?-.2:.3));for(let i=0;i<12;i++){ctx.rotate(Math.PI/6);const r=h*(.28+ring*.075)*(1+(ring===0?bass:ring===1?mid:treble)*.35);ctx.beginPath();ctx.moveTo(0,0);ctx.quadraticCurveTo(r*.4,-r*.3,r,0);ctx.quadraticCurveTo(r*.4,r*.3,0,0);ctx.strokeStyle=ring===0?cream:ring===1?gold:amber;ctx.lineWidth=1.3;ctx.stroke();}ctx.restore();}break;}
-      default:{const count=35,gap=5,bw=(w-gap*(count-1))/count,cy=h*.69;ctx.strokeStyle=auraHexAlpha(cream,.13);ctx.beginPath();ctx.moveTo(0,cy);ctx.lineTo(w,cy);ctx.stroke();for(let i=0;i<count;i++){const v=Math.max(5,f[i]/255*h*.55),x=i*(bw+gap);ctx.fillStyle=grad;ctx.beginPath();ctx.roundRect(x,cy-v,Math.max(2,bw),v,5);ctx.fill();ctx.fillStyle=auraHexAlpha(gold,.17);ctx.fillRect(x,cy+4,Math.max(2,bw),v*.25);}break;}
+      case 9:{const count=35,gap=5,bw=(w-gap*(count-1))/count,cy=h*.69;ctx.strokeStyle=auraHexAlpha(cream,.13);ctx.beginPath();ctx.moveTo(0,cy);ctx.lineTo(w,cy);ctx.stroke();for(let i=0;i<count;i++){const v=Math.max(5,f[i]/255*h*.55),x=i*(bw+gap);ctx.fillStyle=grad;ctx.beginPath();ctx.roundRect(x,cy-v,Math.max(2,bw),v,5);ctx.fill();ctx.fillStyle=auraHexAlpha(gold,.17);ctx.fillRect(x,cy+4,Math.max(2,bw),v*.25);}break;}
+      // 11. Lăng kính ánh sáng: vertical spectrogram over a mirrored glass horizon.
+      case 10:{
+        const cols=Math.max(18,Math.min(64,Math.floor(w/10))),gap=2.8,bw=(w-gap*(cols-1))/cols,midY=h*.57;
+        const prism=ctx.createLinearGradient(0,0,w,h);prism.addColorStop(0,gold);prism.addColorStop(.48,cream);prism.addColorStop(1,amber);
+        ctx.fillStyle=auraHexAlpha(cream,.045);
+        for(let j=1;j<=3;j++)ctx.fillRect(0,midY-j*21,w,1);
+        for(let i=0;i<cols;i++){
+          const sample=f[Math.min(125,Math.floor(i/cols*90))]/255;
+          const rise=Math.max(3,sample*h*.49),x=i*(bw+gap);
+          ctx.fillStyle=prism;ctx.shadowColor=i%3?gold:amber;ctx.shadowBlur=3+sample*10;
+          ctx.beginPath();ctx.roundRect(x,midY-rise,Math.max(1.2,bw),rise,Math.min(5,bw/2));ctx.fill();
+          ctx.shadowBlur=0;ctx.fillStyle=auraHexAlpha(cream,.38);ctx.fillRect(x,midY-rise-3,Math.max(1,bw),1.4);
+          ctx.fillStyle=auraHexAlpha(gold,.13);ctx.fillRect(x,midY+3,Math.max(1,bw),rise*.42);
+        }
+        break;
+      }
+      // 12. Xoắn kép Harmonic: spectral DNA helix with luminous alternating links.
+      case 11:{
+        const steps=76,amplitude=h*(.12+.17*mid);
+        for(let strand=0;strand<2;strand++){
+          ctx.beginPath();ctx.lineWidth=2.5;ctx.strokeStyle=strand?cream:gold;
+          ctx.shadowBlur=8;ctx.shadowColor=strand?amber:gold;
+          for(let i=0;i<=steps;i++){
+            const x=i/steps*w,phase=i*.19-now*2.2+strand*Math.PI;
+            const y=h/2+Math.sin(phase)*amplitude*(.5+f[i%96]/255*.6);
+            i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+          }ctx.stroke();ctx.shadowBlur=0;
+        }
+        for(let i=0;i<steps;i+=3){
+          const x=i/steps*w,phase=i*.19-now*2.2;
+          const amp=amplitude*(.5+f[i%96]/255*.6);
+          ctx.strokeStyle=auraHexAlpha(i%2?amber:gold,.3+f[i%96]/255*.55);
+          ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x,h/2+Math.sin(phase)*amp);
+          ctx.lineTo(x,h/2-Math.sin(phase)*amp);ctx.stroke();
+        }
+        break;
+      }
+      // 13. Quỹ đạo lượng tử: spectral rings and orbiting energy beads.
+      case 12:{
+        const cx=w/2,cy=h/2,unit=Math.min(h*.48,w*.29),rings=5;
+        for(let ring=0;ring<rings;ring++){
+          const r=unit*(.27+ring*.15)+bass*4;
+          ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.lineWidth=1+ring*.14;
+          ctx.strokeStyle=auraHexAlpha(ring%2?amber:gold,.15+ring*.055);ctx.stroke();
+          const count=20+ring*7;
+          for(let i=0;i<count;i++){
+            const a=i/count*Math.PI*2+now*(ring%2?-.23:.28),val=f[(i*2+ring*13)%128]/255;
+            if(val<.04)continue;
+            const x=cx+Math.cos(a)*(r+val*10),y=cy+Math.sin(a)*(r+val*10);
+            ctx.fillStyle=i%3?gold:cream;ctx.globalAlpha=.3+val*.7;
+            ctx.beginPath();ctx.arc(x,y,.65+val*2.2,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;
+          }
+        }
+        ctx.shadowColor=gold;ctx.shadowBlur=18;
+        const core=ctx.createRadialGradient(cx,cy,0,cx,cy,13+bass*16);
+        core.addColorStop(0,cream);core.addColorStop(.4,gold);core.addColorStop(1,auraHexAlpha(gold,0));
+        ctx.fillStyle=core;ctx.beginPath();ctx.arc(cx,cy,13+bass*16,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+        break;
+      }
+      // 14. Thành phố Neon: audio-driven skyline mirrored on a night sea.
+      case 13:{
+        const count=Math.max(12,Math.min(47,Math.floor(w/13))),gap=3,tw=w/count,base=h*.72;
+        ctx.strokeStyle=auraHexAlpha(cream,.12);ctx.beginPath();ctx.moveTo(0,base);ctx.lineTo(w,base);ctx.stroke();
+        for(let i=0;i<count;i++){
+          const val=f[Math.min(125,(i*2)%128)]/255;
+          const height=(.09+val*.83)*base,x=i*tw+gap/2,bw=tw-gap;
+          ctx.fillStyle=auraHexAlpha(gold,.14+val*.43);
+          ctx.fillRect(x,base-height,bw,height);
+          ctx.strokeStyle=i%3?gold:amber;ctx.lineWidth=1.2;
+          ctx.strokeRect(x,base-height,bw,height);
+          for(let k=7;k<height-4;k+=10){
+            ctx.fillStyle=auraHexAlpha(cream,.2+val*.45);
+            ctx.fillRect(x+3,base-height+k,Math.max(1,bw-6),1.3);
+          }
+          ctx.fillStyle=auraHexAlpha(gold,.11);ctx.fillRect(x,base+4,bw,height*.16);
+        }
+        break;
+      }
+      // 15. Cực quang lỏng: six soft ribbons with spectrum-reactive peaks.
+      case 14:{
+        const layers=5;
+        for(let l=0;l<layers;l++){
+          const y0=h*(.39+l*.065),waveSpeed=(.63+l*.16),amp=h*(.095+.05*mid);
+          ctx.beginPath();ctx.moveTo(0,h);
+          for(let i=0;i<=65;i++){
+            const x=i/65*w,bin=Math.floor(i/65*96),v=f[bin]/255;
+            const y=y0-Math.sin(i*.19+now*waveSpeed+l*.75)*amp*(.45+v*.95)-v*h*.16;
+            ctx.lineTo(x,y);
+          }
+          ctx.lineTo(w,h);ctx.closePath();
+          const waveFill=ctx.createLinearGradient(0,y0-h*.2,0,h);
+          waveFill.addColorStop(0,auraHexAlpha(l%2?amber:gold,.23));
+          waveFill.addColorStop(.7,auraHexAlpha(l%2?gold:amber,.095));
+          waveFill.addColorStop(1,auraHexAlpha(gold,0));
+          ctx.fillStyle=waveFill;ctx.fill();ctx.lineWidth=1.15;
+          ctx.strokeStyle=auraHexAlpha(l%2?cream:gold,.27+l*.09);ctx.stroke();
+        }
+        break;
+      }
+      // 16. Đường hầm Photon: 3D octagonal rings receding into a glowing core.
+      case 15:{
+        const cx=w/2,cy=h/2,edge=Math.min(h*.86,w*.36),sides=8;
+        for(let ring=8;ring>=0;ring--){
+          const depth=(ring+1)/9,size=edge*depth*(.72+bass*.3),rot=now*.09*(ring%2?1:-1);
+          ctx.beginPath();
+          for(let i=0;i<=sides;i++){
+            const a=Math.PI*2*i/sides+rot,r=size*(.87+f[(i*9+ring*7)%128]/255*.19);
+            const x=cx+Math.cos(a)*r,y=cy+Math.sin(a)*r;
+            i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+          }
+          ctx.closePath();ctx.strokeStyle=auraHexAlpha(ring%2?amber:gold,.16+(1-depth)*.67);
+          ctx.lineWidth=1+depth*1.3;ctx.stroke();
+        }
+        ctx.fillStyle=auraHexAlpha(cream,.4+bass*.5);
+        ctx.beginPath();ctx.arc(cx,cy,3+bass*12,0,Math.PI*2);ctx.fill();
+        break;
+      }
+      // 17. Vũ trụ bụi sao: deterministic orbital galaxy, no per-frame allocations.
+      case 16:{
+        const cx=w/2,cy=h/2,amount=w<340?60:100;
+        for(let i=0;i<amount;i++){
+          const radius=(.1+(i*0.61803398875%1)*.9)*Math.min(w*.46,h*.55);
+          const a=i*2.3999632297+now*(.09+.15*(1-radius/(h*.7)));
+          const value=f[(i*7)%128]/255;
+          const x=cx+Math.cos(a)*radius*(w/h>2?1.8:1.25),y=cy+Math.sin(a)*radius*.7;
+          ctx.fillStyle=i%4?gold:cream;ctx.globalAlpha=.25+value*.75;
+          ctx.beginPath();ctx.arc(x,y,.65+value*2.9,0,Math.PI*2);ctx.fill();
+          if(i%9===0){ctx.strokeStyle=auraHexAlpha(amber,.11+value*.23);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(cx,cy);ctx.stroke();}
+        }
+        ctx.globalAlpha=1;arc(cx,cy,9+bass*28,auraHexAlpha(gold,.24));
+        break;
+      }
+      // 18. Mưa Laser: drifting audio-reactive vertical streaks.
+      case 17:{
+        const cols=Math.max(19,Math.min(65,Math.floor(w/9)));
+        for(let i=0;i<cols;i++){
+          const x=(i+.5)*w/cols,amp=f[(i*3)%128]/255;
+          const length=h*(.06+amp*.72),travel=((i*.618+now*(.09+amp*.19))%1)* (h+length),y=travel-length;
+          const beam=ctx.createLinearGradient(x,y,x,y+length);
+          beam.addColorStop(0,auraHexAlpha(gold,0));beam.addColorStop(.8,auraHexAlpha(i%3?gold:amber,.32+amp*.57));
+          beam.addColorStop(1,auraHexAlpha(cream,.6+amp*.4));
+          ctx.strokeStyle=beam;ctx.lineWidth=1+amp*2.3;
+          ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x,travel);ctx.stroke();
+          if(travel>0&&travel<h){ctx.fillStyle=cream;ctx.beginPath();ctx.arc(x,travel,.7+amp*1.5,0,Math.PI*2);ctx.fill();}
+        }
+        break;
+      }
+      // 19. Pha lê sắc màu: 3D glass capsules with layered spectral highlights.
+      case 18:{
+        const count=Math.max(12,Math.min(42,Math.floor(w/14))),gap=4,bw=(w-gap*(count-1))/count;
+        for(let i=0;i<count;i++){
+          const x=i*(bw+gap),amp=f[(i*2)%128]/255,height=Math.max(6,amp*h*.78),y=(h-height)/2;
+          const color=i%4===0?cream:i%3===0?amber:gold;
+          const prism=ctx.createLinearGradient(x,y,x+bw,y);
+          prism.addColorStop(0,auraHexAlpha(color,.11));prism.addColorStop(.35,auraHexAlpha(color,.53));
+          prism.addColorStop(.7,auraHexAlpha(cream,.76));prism.addColorStop(1,auraHexAlpha(color,.23));
+          ctx.fillStyle=prism;ctx.beginPath();ctx.roundRect(x,y,Math.max(1.2,bw),height,Math.min(bw/2,7));ctx.fill();
+          ctx.fillStyle=auraHexAlpha(cream,.35);ctx.fillRect(x+bw*.28,y+4,Math.max(1,bw*.15),Math.max(1,height-8));
+          ctx.strokeStyle=auraHexAlpha(color,.5);ctx.lineWidth=.8;ctx.stroke();
+        }
+        break;
+      }
+      // 20. Sóng vô cực: dual Lissajous ribbons modulated by waveform and bass.
+      case 19:{
+        const cx=w/2,cy=h/2,rx=w*.41,ry=h*.39;
+        for(let layer=0;layer<3;layer++){
+          ctx.beginPath();
+          const phase=now*(.31+layer*.07)+layer*.24;
+          for(let i=0;i<=260;i++){
+            const a=i/260*Math.PI*2,bin=i%128;
+            const v=f[bin]/255,und=(t[bin]-128)/128;
+            const x=cx+Math.sin(2*a+phase)*rx*(.7+v*.24);
+            const y=cy+Math.sin(3*a+phase*.7+layer*.2)*ry*(.48+v*.23)+und*ry*.13;
+            i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+          }
+          ctx.closePath();ctx.strokeStyle=layer===0?cream:layer===1?gold:amber;
+          ctx.lineWidth=layer===0?2.8:1.15;ctx.globalAlpha=layer===0?.83:.48;
+          ctx.shadowColor=gold;ctx.shadowBlur=layer===0?9:2;ctx.stroke();ctx.shadowBlur=0;ctx.globalAlpha=1;
+        }
+        arc(cx,cy,2.5+bass*5,cream,true);
+        break;
+      }
     }
     this._updatePlaybackTime();
   }
